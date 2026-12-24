@@ -13,7 +13,7 @@ from pathlib import Path
 from instascrape import archive
 from instascrape.app import App
 from instascrape.runner import Pace
-from tests.fake_instagram import FakeInstagram, album, image, post, reel, video
+from tests.fake_instagram import ACCOUNT, FakeInstagram, album, image, post, reel, video
 
 FAST = dict(between_posts=0, between_pages=0, rest=0, reconnect=0.05, reconnect_tries=3)
 
@@ -143,7 +143,7 @@ class AppTest(unittest.TestCase):
         for path in self.out.rglob("*"):
             if path.is_file():
                 raw = path.read_bytes()
-                for secret in (b"SECRET", b"4242", b"sig=x", b"has_liked"):
+                for secret in (b"SECRET", ACCOUNT.encode(), b"sig=x", b"has_liked"):
                     self.assertNotIn(secret, raw, path.name)
 
         # The media servers never saw the session, and settings hold only the folder.

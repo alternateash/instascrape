@@ -1,7 +1,7 @@
 name: Test
 on:
   push:
-    branches-ignore: ["dependabot/**"]
+    branches: [temp, main]
   pull_request:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-24.04, python: "3.9" } # newer images do not offer 3.9
           - { os: ubuntu-latest, python: "3.13" }
           - { os: macos-latest, python: "3.13" }
           - { os: windows-latest, python: "3.13" }

@@ -18,6 +18,7 @@ JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(range(256)) * 8 + b"\xff\xd9"
 MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + bytes(range(256)) * 6000
 CDN = "https://scontent.cdninstagram.com"
 PAGE_SIZE = 3
+ACCOUNT = "4242424242424242"  # long enough never to turn up in a fingerprint by chance
 
 
 def image(name, w=1080, h=1350):
@@ -126,7 +127,7 @@ class FakeInstagram:
         if h.command == "POST" and url.path == "/signin":
             return self.send(h, 302, b"", "text/html", [
                 ("Location", "/"), ("Set-Cookie", "sessionid=SECRETKEY; Path=/; Secure; HttpOnly; Max-Age=9999"),
-                ("Set-Cookie", "ds_user_id=4242; Path=/; Secure; Max-Age=9999"),
+                ("Set-Cookie", f"ds_user_id={ACCOUNT}; Path=/; Secure; Max-Age=9999"),
                 ("Set-Cookie", "csrftoken=tok; Path=/; Secure; Max-Age=9999")])
         signed_in = "sessionid=SECRETKEY" in h.headers.get("Cookie", "")
         if h.command == "POST" and url.path == "/confirm":
@@ -154,7 +155,7 @@ class FakeInstagram:
         return self.send(h, 200, b"<title>Instagram</title>home", "text/html")
 
     def api(self, h, path, query):
-        if path == "users/4242/info/":
+        if path == f"users/{ACCOUNT}/info/":
             return self.json(h, 200, {"user": {"username": "me"}})
         if path == "collections/list/":
             if self.list_status != 200:
