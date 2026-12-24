@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>InstaScrape</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfbfa; --panel: #fff; --ink: #1b1c1e; --soft: #5f6368; --line: #dcdddf;
+    --hover: #f2f3f3; --on-ink: #fff; --bad: #a3260f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17181a; --panel: #1f2123; --ink: #eceded; --soft: #a2a6ab; --line: #36393d;
+      --hover: #282a2d; --on-ink: #17181a; --bad: #ff9c87;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink); accent-color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  section { height: 100%; display: flex; flex-direction: column; }
+  .middle { margin: auto; padding: 32px 40px; width: 100%; max-width: 520px; }
+  h1 { font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.012em; margin: 0 0 10px; text-wrap: balance; }
+  p { margin: 0 0 14px; }
+  .soft { color: var(--soft); font-size: 13px; }
+  .bad { color: var(--bad); }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 8px 14px; }
+  button:hover { background: var(--hover); }
+  button.main { background: var(--ink); border-color: var(--ink); color: var(--on-ink); font-weight: 600; padding: 10px 20px; }
+  button.main:hover { opacity: .88; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.link { border: 0; background: none; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0; }
+
+  /* choosing */
+  header { display: flex; justify-content: flex-end; gap: 12px; padding: 14px 24px 0; }
+  .scroll { flex: 1; overflow-y: auto; padding: 8px 24px 20px; }
+  .rows { list-style: none; margin: 14px 0 0; padding: 0; }
+  .rows label { display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-radius: 7px; cursor: pointer; }
+  .rows label:hover { background: var(--hover); }
+  .rows input { width: 17px; height: 17px; margin: 0; flex: none; }
+  .rows span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .rows output { color: var(--soft); font-variant-numeric: tabular-nums; }
+  .rows.all { padding-bottom: 6px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+  .rows.all span { font-weight: 600; }
+  .rows.all small { display: block; font-weight: 400; color: var(--soft); font-size: 13px; }
+  .rows.off { opacity: .45; }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; width: fit-content; }
+  fieldset { border: 0; margin: 14px 0 0; padding: 0; }
+  legend { padding: 0; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
+  .pair { display: flex; align-items: center; gap: 10px; }
+  input[type=date], input[type=number], input[type=text] {
+    border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 7px 10px; min-width: 0;
+  }
+  input[type=date] { width: 160px; } input[type=number] { width: 100px; }
+  footer { border-top: 1px solid var(--line); background: var(--panel); padding: 14px 24px 18px; }
+  footer label { font-size: 13px; font-weight: 600; }
+  .folder { display: flex; gap: 8px; margin: 5px 0 4px; }
+  .folder input { flex: 1; }
+  .begin { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 14px; }
+  .begin p { margin: 0; }
+
+  /* running */
+  progress { appearance: none; width: 100%; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--line); margin: 14px 0 12px; }
+  progress::-webkit-progress-bar { background: var(--line); }
+  progress::-webkit-progress-value { background: var(--ink); transition: width .4s; }
+  .two { min-height: 3em; overflow-wrap: anywhere; margin-bottom: 20px; }
+  .list { max-height: 210px; overflow-y: auto; border: 1px solid var(--line); border-radius: 7px; margin: 8px 0 0; padding: 4px 14px; list-style: none; font-size: 13px; }
+  .list li { padding: 7px 0; overflow-wrap: anywhere; }
+  .list li + li { border-top: 1px solid var(--line); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<section id="loading"><div class="middle"><p class="soft" role="status">Opening your saved posts…</p></div></section>
+
+<section id="welcome" hidden>
+  <div class="middle">
+    <h1>Keep your own copy of what you saved on Instagram</h1>
+    <p>InstaScrape copies the posts and reels in your collections to a folder on this computer, with their captions, authors and dates.</p>
+    <div class="actions"><button class="main" data-do="sign_in">Sign in to Instagram</button></div>
+    <p class="soft">You sign in on Instagram’s own page. InstaScrape never sees your password, and what you save stays on this computer.</p>
+    <p class="soft">Instagram’s terms do not allow automated collection. InstaScrape works slowly and stops at the first warning, but Instagram could still restrict your account.</p>
+  </div>
+</section>
+
+<section id="signing_in" hidden>
+  <div class="middle">
+    <h1 id="sign-title"></h1>
+    <p>This window continues by itself once you are done.</p>
+    <div class="actions"><button data-do="show_sign_in">Show the Instagram window</button></div>
+  </div>
+</section>
+
+<section id="choose" hidden>
+  <header class="soft"><span>Signed in</span><button class="link" data-do="sign_out">Sign out</button></header>
+  <div class="scroll">
+    <h1>What do you want to save?</h1>
+    <ul class="rows all"><li><label><input type="checkbox" id="everything"><span>Everything<small>All collections, and posts that are not in one</small></span><output id="everything-count"></output></label></li></ul>
+    <ul class="rows" id="collections" aria-label="Collections"></ul>
+    <details id="limits">
+      <summary>Only some of the posts</summary>
+      <fieldset><legend>Posted between</legend>
+        <div class="pair"><input type="date" id="since" aria-label="From date"> and <input type="date" id="until" aria-label="To date"></div>
+      </fieldset>
+      <fieldset><legend>Position in the collection</legend>
+        <div class="pair"><input type="number" id="first" min="1" placeholder="1" aria-label="From position"> to <input type="number" id="last" min="1" placeholder="last" aria-label="To position"></div>
+        <p class="soft" style="margin-top:6px">1 is the post you saved most recently.</p>
+      </fieldset>
+    </details>
+  </div>
+  <footer>
+    <label for="folder">Save to</label>
+    <div class="folder"><input type="text" id="folder" spellcheck="false" autocomplete="off"><button data-do="choose_folder">Choose…</button></div>
+    <div class="soft" id="folder-note" role="status"></div>
+    <div class="begin"><p class="soft" id="estimate"></p><button class="main" id="begin">Begin</button></div>
+  </footer>
+</section>
+
+<section id="running" hidden>
+  <div class="middle">
+    <h1 id="run-title"></h1>
+    <progress id="bar" aria-label="Progress"></progress>
+    <div class="two" role="status"><div id="run-now"></div><div class="soft" id="run-left"></div></div>
+    <p class="soft">You can leave this running. The computer stays awake until it is done. Closing this window stops it.</p>
+    <div class="actions"><button data-do="stop" id="stop">Stop</button></div>
+  </div>
+</section>
+
+<section id="done" hidden>
+  <div class="middle">
+    <h1 id="done-title"></h1>
+    <p id="done-text"></p>
+    <div class="actions">
+      <button class="main" data-do="browse" id="browse">Browse the archive</button>
+      <button data-do="show_folder">Show the folder</button>
+      <button data-do="again" id="again"></button>
+    </div>
+    <details id="missed"><summary id="missed-title"></summary><ul class="list" id="missed-list"></ul></details>
+    <details id="technical"><summary>Technical details</summary><p class="soft" id="technical-text" style="margin-top:8px"></p></details>
+  </div>
+</section>
+
+<section id="problem" hidden>
+  <div class="middle">
+    <h1 id="problem-title"></h1>
+    <p id="problem-text"></p>
+    <div class="actions"><button class="main" data-do="retry">Try again</button><button data-do="sign_in" id="problem-sign-in">Sign in again</button><button data-do="confirm" id="problem-confirm">Open Instagram</button></div>
+    <details id="problem-technical"><summary>Technical details</summary><p class="soft" id="problem-detail" style="margin-top:8px"></p></details>
+  </div>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+const send = (what, more) => window.toApp && toApp(JSON.stringify({do: what, ...more}));
+const number = n => n.toLocaleString();
+const posts = n => n === 1 ? '1 post' : number(n) + ' posts';
+const files = n => n === 1 ? '1 file' : number(n) + ' files';
+let state = {screen: 'loading', collections: []}, listed = '';
+
+function duration(seconds) {
+  const m = Math.round(seconds / 60);
+  if (m < 2) return 'about a minute';
+  if (m < 90) return `about ${m < 10 ? m : Math.round(m / 5) * 5} minutes`;
+  const h = Math.round(m / 60);
+  return `about ${h} hours`;
+}
+
+const WHY = {
+  slow_down: ['Instagram asked to slow down', 'Wait a few hours, or better a day, before you continue.'],
+  signed_out: ['Instagram asked you to sign in again', 'Sign in to continue.'],
+  attention: ['Instagram wants you to confirm something', 'Open Instagram, follow its steps, then continue.'],
+  changed: ['Instagram changed something', 'This version of InstaScrape does not understand Instagram’s answer. Check whether there is a newer version.'],
+  offline: ['Instagram could not be reached', 'Check your internet connection, then try again.'],
+  disk: ['The folder could not be written to', 'Check that the disk is connected and has free space, then continue.'],
+  error: ['Something went wrong', ''],
+};
+
+/* ---- choosing ---- */
+
+const ticked = new Set();  // kept while "Everything" is on, and between runs
+const picked = () => state.collections.slice(1).filter(c => $('everything').checked || ticked.has(c.id));
+
+function listCollections() {
+  const key = JSON.stringify(state.collections);
+  if (key === listed) return;
+  listed = key;
+  $('collections').replaceChildren(...state.collections.slice(1).map(c => {
+    const row = document.createElement('li'), label = document.createElement('label');
+    const box = document.createElement('input'), name = document.createElement('span'), count = document.createElement('output');
+    box.type = 'checkbox'; box.dataset.id = c.id;
+    box.addEventListener('input', () => box.checked ? ticked.add(c.id) : ticked.delete(c.id));
+    name.textContent = c.name; name.dir = 'auto';
+    count.textContent = c.count == null ? '' : number(c.count);
+    label.append(box, name, count); row.append(label);
+    return row;
+  }));
+  const all = state.collections[0];
+  $('everything-count').textContent = all?.count == null ? '' : number(all.count);
+  if (state.collections.length < 2) $('everything').checked = true;
+}
+
+function limits() {
+  const n = id => { const v = parseInt($(id).value, 10); return v > 0 ? v : null; };
+  return {since: $('since').value, until: $('until').value, first: n('first'), last: n('last')};
+}
+
+function updateChoice() {
+  const all = $('everything').checked, chosen = picked(), l = limits();
+  $('collections').classList.toggle('off', all);
+  document.querySelectorAll('#collections input').forEach(b => { b.disabled = all; b.checked = all || ticked.has(b.dataset.id); });
+  // Say what is limited even while the section is folded away.
+  const range = (a, b, from) => a && b ? `${a} to ${b}` : a ? `from ${a}` : b ? `${from} ${b}` : '';
+  const active = [range(l.since, l.until, 'until'), range(l.first, l.last, 'up to').replace(/\d/, 'number $&')].filter(Boolean);
+  $('limits').querySelector('summary').textContent = 'Only some of the posts' + (active.length ? ': ' + active.join(', ') : '');
+  const backwards = l.since && l.until && l.since > l.until || l.first && l.last && l.first > l.last;
+  const folder = state.folder || {};
+  $('begin').disabled = backwards || !!folder.error || !folder.path || !(all || chosen.length);
+  let text = all || chosen.length ? '' : 'Choose at least one collection.';
+  if (backwards) text = 'The first value of the range is after the second.';
+  else if (!text) {
+    const lists = all ? [state.collections[0]] : chosen;
+    if (lists.every(c => c.count != null)) {
+      const n = lists.reduce((sum, c) => sum + (all && (l.first || l.last) ? c.count
+        : Math.max(0, Math.min(c.count, l.last || c.count) - (l.first || 1) + 1)), 0);
+      const most = l.since || l.until || all && (l.first || l.last) ? 'Up to ' : '';
+      text = `${most}${posts(n)}, ${duration(n * 4.5 + Math.floor(n / 40) * 45)}`;
+    }
+  }
+  $('estimate').textContent = text;
+}
+
+function showFolder() {
+  const f = state.folder || {}, c = state.checked, note = $('folder-note');
+  if (document.activeElement !== $('folder')) $('folder').value = f.path || '';
+  note.replaceChildren(); note.className = 'soft';
+  if (f.error) { note.textContent = f.error; note.className = 'soft bad'; return; }
+  if (!f.archive) return;
+  if (!c) {
+    const check = document.createElement('button');
+    check.className = 'link'; check.textContent = 'Check the files'; check.onclick = () => send('check');
+    note.append(`${posts(f.posts)} already here. New ones are added. `, check);
+  } else if (c.running) note.textContent = 'Checking the files…';
+  else if (!c.changed.length && !c.missing.length && !c.extra.length)
+    note.textContent = `All ${files(c.checked)} are unchanged since they were saved.`;
+  else {
+    const parts = [[c.changed, 'changed'], [c.missing, 'missing'], [c.extra, 'added by something else']]
+      .filter(([l]) => l.length).map(([l, word]) => `${files(l.length)} ${word}`);
+    note.textContent = parts.join(', ') + ': ' + [...c.changed, ...c.missing, ...c.extra].slice(0, 3)
+      .map(n => n.split('/').pop()).join(', ');
+    note.className = 'soft bad';
+  }
+}
+
+/* ---- running and done ---- */
+
+function showRun(p) {
+  $('run-title').textContent = p.saved ? `${posts(p.saved)} saved` : 'Looking through your posts';
+  const bar = $('bar');
+  if (p.total) { bar.max = p.total; bar.value = Math.min(p.looked, p.total); } else bar.removeAttribute('value');
+  $('run-now').textContent = state.stopping ? 'Stopping after this post…'
+    : p.waiting === 'connection' ? 'No connection. Trying again every half minute.'
+    : p.waiting === 'rest' ? 'Taking a short break, to go easy on Instagram.'
+    : [p.collection, p.current].filter(Boolean).join(' · ');
+  const left = p.seconds_left != null && !state.stopping ? `, ${duration(p.seconds_left)} left` : '';
+  $('run-left').textContent = p.total ? `${number(Math.min(p.looked, p.total))} of ${number(p.total)} checked${left}` : `${number(p.looked)} checked`;
+  $('stop').disabled = !!state.stopping;
+}
+
+function showDone(p) {
+  const kept = p.saved ? `${posts(p.saved)} ${p.saved === 1 ? 'was' : 'were'} saved.` : 'No new posts were saved.';
+  const before = p.already ? ` ${posts(p.already)} ${p.already === 1 ? 'was' : 'were'} already in the archive.` : '';
+  let title, text = '';
+  if (p.ended === 'finished') {
+    title = p.saved ? `Saved ${posts(p.saved)}` : p.already ? 'Everything was already saved' : 'No posts matched';
+    text = p.saved || p.already ? before.trim() : 'Try a wider range, or another collection.';
+  } else if (p.ended === 'stopped') {
+    title = 'Stopped'; text = kept + before + ' Begin again to continue from here.';
+  } else {
+    const [t, advice] = WHY[p.ended] || WHY.error;
+    title = t; text = `${kept}${before} ${advice}`;
+  }
+  $('done-title').textContent = title;
+  $('done-text').textContent = text;
+  $('browse').hidden = !state.folder?.posts;
+  $('again').textContent = p.ended === 'signed_out' ? 'Sign in again' : p.ended === 'attention' ? 'Open Instagram'
+    : p.ended === 'finished' ? 'Save more' : 'Continue';
+  $('missed').hidden = !p.missed.length;
+  $('missed-title').textContent = `${posts(p.missed.length)} could not be saved`;
+  $('missed-list').replaceChildren(...p.missed.map(m => {
+    const li = document.createElement('li');
+    if (m.url) {
+      const a = document.createElement('button');
+      a.className = 'link'; a.textContent = m.url.replace('https://www.', ''); a.onclick = () => send('link', {url: m.url});
+      li.append(a);
+    } else li.append(m.position ? `Number ${m.position} in ${m.collection}` : m.collection);
+    li.append(document.createElement('br'), m.reason);
+    return li;
+  }));
+  $('technical').hidden = !p.detail || !['slow_down', 'changed', 'disk', 'error', 'offline'].includes(p.ended);
+  $('technical-text').textContent = `${p.detail} (InstaScrape ${state.version})`;
+}
+
+/* ---- the app calls show() with the whole state ---- */
+
+window.show = next => {
+  const was = state.screen;
+  state = next;
+  for (const s of document.querySelectorAll('section')) s.hidden = s.id !== state.screen;
+  if (state.screen === 'choose') {
+    listCollections(); showFolder(); updateChoice();
+  }
+  if (state.screen === 'signing_in')
+    $('sign-title').textContent = state.confirming ? 'Follow the steps in the Instagram window' : 'Sign in using the Instagram window';
+  if (state.screen === 'running') showRun(state.progress);
+  if (state.screen === 'done') showDone(state.progress);
+  if (state.screen === 'problem') {
+    const [t, advice] = WHY[state.kind] || WHY.error;
+    $('problem-title').textContent = t;
+    $('problem-text').textContent = advice || 'Try again. If it keeps happening, please report it.';
+    $('problem-technical').hidden = !['slow_down', 'changed', 'error'].includes(state.kind);
+    $('problem-detail').textContent = `${state.error} (InstaScrape ${state.version})`;
+    $('problem-sign-in').hidden = state.kind !== 'signed_out';
+    $('problem-confirm').hidden = state.kind !== 'attention';
+  }
+  window.onbeforeunload = state.screen === 'running' ? e => { e.preventDefault(); return ''; } : null;
+  if (was !== state.screen) document.querySelector(`#${state.screen} h1`)?.scrollIntoView();
+};
+
+document.addEventListener('click', e => {
+  const what = e.target.closest('[data-do]')?.dataset.do;
+  if (what) send(what);
+});
+$('choose').addEventListener('input', updateChoice);
+$('folder').addEventListener('change', e => send('folder', {path: e.target.value}));
+$('begin').addEventListener('click', () => send('begin', {
+  everything: $('everything').checked, ids: picked().map(c => c.id), ...limits()}));
+send('ready');
+</script>
+</html>
