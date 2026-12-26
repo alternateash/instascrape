@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; media-src 'self' file:; style-src 'unsafe-inline'; script-src {{SCRIPT_HASH}}">
+<title>Saved posts</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #fbfbfa; --panel: #fff; --ink: #1b1c1e; --soft: #5f6368; --line: #dcdddf; --empty: #ececeb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #17181a; --panel: #1f2123; --ink: #eceded; --soft: #a2a6ab; --line: #36393d; --empty: #26282b; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom: 1px solid var(--line); padding: 12px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  h1 { font-size: 17px; font-weight: 650; margin: 0 auto 0 0; }
+  h1 span { font-weight: 400; color: var(--soft); margin-left: 6px; }
+  input, select { border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 7px 10px; max-width: 100%; }
+  input { width: 260px; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 22px 14px; padding: 22px 24px 60px; }
+  .tile { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; min-width: 0; }
+  .frame { position: relative; display: block; aspect-ratio: 4/5; background: var(--empty); border-radius: 4px; overflow: hidden; }
+  .frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .tag { position: absolute; right: 6px; top: 6px; background: rgb(0 0 0 / .66); color: #fff; font-size: 12px; line-height: 1; padding: 4px 6px; border-radius: 4px; }
+  .who { display: block; font-size: 13px; font-weight: 600; margin-top: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .when { display: block; font-size: 13px; color: var(--soft); font-variant-numeric: tabular-nums; }
+  #none { padding: 60px 24px; text-align: center; color: var(--soft); }
+  dialog { width: min(1080px, 94vw); height: min(780px, 92vh); padding: 0; border: 0; border-radius: 10px; background: var(--panel); color: inherit; overflow: hidden; }
+  dialog::backdrop { background: rgb(0 0 0 / .6); }
+  .post { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr); height: 100%; }
+  .media { overflow-y: auto; background: #101112; display: flex; flex-direction: column; gap: 4px; }
+  .media img, .media video { width: 100%; max-height: 100%; object-fit: contain; flex: none; display: block; }
+  .media > :only-child { margin: auto; height: 100%; }
+  .facts { overflow-y: auto; padding: 18px 22px 24px; }
+  .bar { display: flex; gap: 6px; justify-content: flex-end; }
+  .bar button { border: 1px solid var(--line); background: none; border-radius: 7px; padding: 4px 11px; cursor: pointer; }
+  .bar button:disabled { opacity: .35; }
+  h2 { font-size: 17px; margin: 12px 0 0; overflow-wrap: anywhere; }
+  .caption { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0 18px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 16px; margin: 0; font-size: 13px; border-top: 1px solid var(--line); padding-top: 14px; }
+  dt { color: var(--soft); } dd { margin: 0; overflow-wrap: anywhere; }
+  code { font: 11px/1.45 ui-monospace, Menlo, Consolas, monospace; display: block; color: var(--soft); margin-bottom: 6px; }
+  a { color: inherit; text-underline-offset: 2px; }
+  @media (max-width: 760px) { .post { grid-template-columns: 1fr; grid-template-rows: 55% 1fr; } input { width: 100%; } }
+</style>
+
+<header>
+  <h1>Saved posts<span id="count" role="status"></span></h1>
+  <input type="search" id="search" placeholder="Search captions, people, places" aria-label="Search">
+  <select id="collection" aria-label="Collection"><option value="">All collections</option></select>
+  <select id="order" aria-label="Order"><option value="new">Newest first</option><option value="old">Oldest first</option></select>
+</header>
+<main id="grid"></main>
+<p id="none" hidden>No posts match.</p>
+<div id="end"></div>
+<dialog id="dialog" aria-labelledby="author"><div class="post"><div class="media" id="media"></div><div class="facts">
+  <div class="bar"><button id="previous">Previous</button><button id="next">Next</button><button id="close">Close</button></div>
+  <h2 id="author"></h2><div class="caption" id="caption" dir="auto"></div><dl id="facts"></dl>
+</div></div></dialog>
+
+<script type="application/json" id="posts">{{POSTS}}</script>
+<script>
+const $ = id => document.getElementById(id);
+const make = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+const where = (r, f) => ['data', r.folder, f.name].map(encodeURIComponent).join('/');
+const time = iso => iso.replace('T', ' ').replace('Z', ' UTC');
+
+// A post saved in several collections has one record in each. Show it once.
+const all = [], byCode = new Map();
+for (const r of JSON.parse($('posts').textContent)) {
+  const known = byCode.get(r.shortcode);
+  if (known) { known.names.push(r.collection.name); continue; }
+  r.names = [r.collection.name];
+  byCode.set(r.shortcode, r); all.push(r);
+}
+for (const r of all) r.text = [r.caption, r.author.username, r.author.name, r.location?.name, ...(r.tagged || []),
+  ...(r.coauthors || []).map(c => c.username), r.shortcode, r.audio?.title, r.audio?.artist, ...r.files.map(f => f.alt)]
+  .filter(Boolean).join(' ').toLocaleLowerCase();
+for (const name of [...new Set(all.flatMap(r => r.names))].sort((a, b) => a.localeCompare(b)))
+  $('collection').append(make('option', {value: name, textContent: name}));
+
+let shown = [], drawn = 0, open = -1;
+
+function tile(r, i) {
+  const picture = r.files.find(f => f.role !== 'video'), frame = make('span', {className: 'frame'});
+  if (picture) frame.append(make('img', {src: where(r, picture), loading: 'lazy', alt: picture.alt || ''}));
+  const items = r.files.filter(f => f.role !== 'cover'), video = items.some(f => f.role === 'video');
+  const label = items.length > 1 ? String(items.length) : video ? (r.kind === 'reel' ? 'Reel' : 'Video') : '';
+  if (label) frame.append(make('span', {className: 'tag', textContent: label, title: items.length > 1 ? items.length + ' items' : ''}));
+  const b = make('button', {className: 'tile', onclick: () => show(i)}, frame,
+    make('span', {className: 'who', textContent: '@' + r.author.username}),
+    make('span', {className: 'when', textContent: r.posted_at.slice(0, 10)}));
+  return b;
+}
+
+function more() {
+  const next = shown.slice(drawn, drawn + 90).map((r, n) => tile(r, drawn + n));
+  $('grid').append(...next); drawn += next.length;
+}
+
+function filter() {
+  const words = $('search').value.toLocaleLowerCase().split(/\s+/).filter(Boolean), c = $('collection').value;
+  shown = all.filter(r => (!c || r.names.includes(c)) && words.every(w => r.text.includes(w)));
+  if ($('order').value === 'old') shown.reverse();
+  $('count').textContent = shown.length === all.length ? all.length.toLocaleString() : `${shown.length.toLocaleString()} of ${all.length.toLocaleString()}`;
+  $('none').hidden = shown.length > 0;
+  $('grid').replaceChildren(); drawn = 0; more();
+}
+
+function show(i) {
+  const r = shown[open = i];
+  $('media').replaceChildren(...r.files.filter(f => f.role !== 'cover').map(f => {
+    if (f.role !== 'video') return make('img', {src: where(r, f), alt: f.alt || ''});
+    const cover = r.files.find(c => c.role === 'cover' && c.number === f.number);
+    return make('video', {src: where(r, f), controls: true, preload: 'metadata', poster: cover ? where(r, cover) : ''});
+  }));
+  $('media').scrollTop = 0;
+  $('author').textContent = '@' + r.author.username + (r.author.name ? ` (${r.author.name})` : '');
+  $('caption').textContent = r.caption || 'No caption.';
+  const facts = [
+    ['Posted', time(r.posted_at)], ['Saved here', time(r.archived_at)],
+    ['Original', make('a', {href: r.url, target: '_blank', rel: 'noopener noreferrer', textContent: r.url})],
+    ['Collection', r.names.join(', ')],
+    ['With', (r.coauthors || []).map(c => '@' + c.username).join(', ')],
+    ['Place', r.location?.name], ['Tagged', (r.tagged || []).map(t => '@' + t).join(', ')],
+    ['Sound', r.audio && [r.audio.title, r.audio.artist].filter(Boolean).join(', ')],
+    ['Counts', [['likes', r.likes], ['comments', r.comments], ['plays', r.plays]].filter(([, n]) => n != null)
+      .map(([w, n]) => `${n.toLocaleString()} ${w}`).join(', ')],
+    ['Account', r.author.private_account ? 'Private when saved' : ''],
+    ['Partnership', r.paid_partnership ? 'Marked as paid' : ''],
+  ].filter(([, v]) => v);
+  const prints = make('dd');
+  for (const f of r.files) prints.append(make('a', {href: where(r, f), target: '_blank', textContent: f.name}),
+    make('code', {textContent: 'SHA-256 ' + f.sha256}));
+  $('facts').replaceChildren(...facts.flatMap(([k, v]) => [make('dt', {textContent: k}), make('dd', {}, v)]), make('dt', {textContent: 'Files'}), prints);
+  $('previous').disabled = i === 0; $('next').disabled = i === shown.length - 1;
+  if (!$('dialog').open) $('dialog').showModal();
+}
+const step = d => { if (shown[open + d]) show(open + d); };
+
+$('previous').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('close').onclick = () => $('dialog').close();
+$('dialog').onclose = () => { $('media').replaceChildren(); $('grid').children[open]?.focus(); };
+$('dialog').onclick = e => { if (e.target === $('dialog')) $('dialog').close(); };
+$('dialog').onkeydown = e => { if (e.target.tagName === 'VIDEO') return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); };
+for (const id of ['search', 'collection', 'order']) $(id).addEventListener('input', filter);
+new IntersectionObserver(e => { if (e[0].isIntersecting) more(); }, {rootMargin: '900px'}).observe($('end'));
+filter();
+</script>
+</html>
