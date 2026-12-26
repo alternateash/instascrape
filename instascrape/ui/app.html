@@ -47,7 +47,6 @@
   .rows label:hover { background: var(--hover); }
   .rows input { width: 17px; height: 17px; margin: 0; flex: none; }
   .rows span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .rows output { color: var(--soft); font-variant-numeric: tabular-nums; }
   .rows.all { padding-bottom: 6px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
   .rows.all span { font-weight: 600; }
   .rows.all small { display: block; font-weight: 400; color: var(--soft); font-size: 13px; }
@@ -103,8 +102,12 @@
   <header class="soft"><span>Signed in</span><button class="link" data-do="sign_out">Sign out</button></header>
   <div class="scroll">
     <h1>What do you want to save?</h1>
-    <ul class="rows all"><li><label><input type="checkbox" id="everything"><span>Everything<small>All collections, and posts that are not in one</small></span><output id="everything-count"></output></label></li></ul>
+    <ul class="rows all"><li><label><input type="checkbox" id="everything"><span>Everything<small>All collections, and posts that are not in one</small></span></label></li></ul>
     <ul class="rows" id="collections" aria-label="Collections"></ul>
+    <div class="soft" id="unlisted" hidden>
+      <p>Your collections could not be read, so they are not listed here. Everything still includes their posts.</p>
+      <details><summary>Technical details</summary><p id="unlisted-detail" style="margin-top:8px"></p></details>
+    </div>
     <details id="limits">
       <summary>Only some of the posts</summary>
       <fieldset><legend>Posted between</legend>
@@ -127,7 +130,7 @@
 <section id="running" hidden>
   <div class="middle">
     <h1 id="run-title"></h1>
-    <progress id="bar" aria-label="Progress"></progress>
+    <progress aria-label="Working"></progress>
     <div class="two" role="status"><div id="run-now"></div><div class="soft" id="run-left"></div></div>
     <p class="soft">You can leave this running. The computer stays awake until it is done. Closing this window stops it.</p>
     <div class="actions"><button data-do="stop" id="stop">Stop</button></div>
@@ -165,14 +168,6 @@ const posts = n => n === 1 ? '1 post' : number(n) + ' posts';
 const files = n => n === 1 ? '1 file' : number(n) + ' files';
 let state = {screen: 'loading', collections: []}, listed = '';
 
-function duration(seconds) {
-  const m = Math.round(seconds / 60);
-  if (m < 2) return 'about a minute';
-  if (m < 90) return `about ${m < 10 ? m : Math.round(m / 5) * 5} minutes`;
-  const h = Math.round(m / 60);
-  return `about ${h} hours`;
-}
-
 const WHY = {
   slow_down: ['Instagram asked to slow down', 'Wait a few hours, or better a day, before you continue.'],
   signed_out: ['Instagram asked you to sign in again', 'Sign in to continue.'],
@@ -194,16 +189,13 @@ function listCollections() {
   listed = key;
   $('collections').replaceChildren(...state.collections.slice(1).map(c => {
     const row = document.createElement('li'), label = document.createElement('label');
-    const box = document.createElement('input'), name = document.createElement('span'), count = document.createElement('output');
+    const box = document.createElement('input'), name = document.createElement('span');
     box.type = 'checkbox'; box.dataset.id = c.id;
     box.addEventListener('input', () => box.checked ? ticked.add(c.id) : ticked.delete(c.id));
     name.textContent = c.name; name.dir = 'auto';
-    count.textContent = c.count == null ? '' : number(c.count);
-    label.append(box, name, count); row.append(label);
+    label.append(box, name); row.append(label);
     return row;
   }));
-  const all = state.collections[0];
-  $('everything-count').textContent = all?.count == null ? '' : number(all.count);
   if (state.collections.length < 2) $('everything').checked = true;
 }
 
@@ -223,18 +215,8 @@ function updateChoice() {
   const backwards = l.since && l.until && l.since > l.until || l.first && l.last && l.first > l.last;
   const folder = state.folder || {};
   $('begin').disabled = backwards || !!folder.error || !folder.path || !(all || chosen.length);
-  let text = all || chosen.length ? '' : 'Choose at least one collection.';
-  if (backwards) text = 'The first value of the range is after the second.';
-  else if (!text) {
-    const lists = all ? [state.collections[0]] : chosen;
-    if (lists.every(c => c.count != null)) {
-      const n = lists.reduce((sum, c) => sum + (all && (l.first || l.last) ? c.count
-        : Math.max(0, Math.min(c.count, l.last || c.count) - (l.first || 1) + 1)), 0);
-      const most = l.since || l.until || all && (l.first || l.last) ? 'Up to ' : '';
-      text = `${most}${posts(n)}, ${duration(n * 4.5 + Math.floor(n / 40) * 45)}`;
-    }
-  }
-  $('estimate').textContent = text;
+  $('estimate').textContent = backwards ? 'The first value of the range is after the second.'
+    : all || chosen.length ? 'About 600 posts an hour' : 'Choose at least one collection.';
 }
 
 function showFolder() {
@@ -263,14 +245,11 @@ function showFolder() {
 
 function showRun(p) {
   $('run-title').textContent = p.saved ? `${posts(p.saved)} saved` : 'Looking through your posts';
-  const bar = $('bar');
-  if (p.total) { bar.max = p.total; bar.value = Math.min(p.looked, p.total); } else bar.removeAttribute('value');
   $('run-now').textContent = state.stopping ? 'Stopping after this post…'
     : p.waiting === 'connection' ? 'No connection. Trying again every half minute.'
     : p.waiting === 'rest' ? 'Taking a short break, to go easy on Instagram.'
     : [p.collection, p.current].filter(Boolean).join(' · ');
-  const left = p.seconds_left != null && !state.stopping ? `, ${duration(p.seconds_left)} left` : '';
-  $('run-left').textContent = p.total ? `${number(Math.min(p.looked, p.total))} of ${number(p.total)} checked${left}` : `${number(p.looked)} checked`;
+  $('run-left').textContent = `${number(p.looked)} checked`;
   $('stop').disabled = !!state.stopping;
 }
 
@@ -316,6 +295,8 @@ window.show = next => {
   for (const s of document.querySelectorAll('section')) s.hidden = s.id !== state.screen;
   if (state.screen === 'choose') {
     listCollections(); showFolder(); updateChoice();
+    $('unlisted').hidden = !state.unlisted;
+    $('unlisted-detail').textContent = `${state.unlisted} (InstaScrape ${state.version})`;
   }
   if (state.screen === 'signing_in')
     $('sign-title').textContent = state.confirming ? 'Follow the steps in the Instagram window' : 'Sign in using the Instagram window';

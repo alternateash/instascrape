@@ -13,6 +13,7 @@ from pathlib import Path
 from instascrape import archive
 from instascrape.app import App
 from instascrape.runner import Pace
+from tests import fake_instagram
 from tests.fake_instagram import ACCOUNT, FakeInstagram, album, image, post, reel, video
 
 FAST = dict(between_posts=0, between_pages=0, rest=0, reconnect=0.05, reconnect_tries=3)
@@ -117,7 +118,7 @@ class AppTest(unittest.TestCase):
         self.begin("Everything")
         self.assertEqual(self.text("done-title"), "Saved 6 posts")
         progress = self.app.state["progress"]
-        self.assertEqual((progress["looked"], progress["total"]), (6, 6))
+        self.assertEqual(progress["looked"], 6)
         self.assertEqual(sorted(p.name for p in (self.out / "data").iterdir()),
                          ["Not in a collection", "Protest_ footage", "Sources"])
         self.assertEqual(self.saved("Protest_ footage"), [
@@ -226,17 +227,18 @@ class AppTest(unittest.TestCase):
         self.begin("Sources")
         self.assertEqual(self.text("done-title"), "Saved 2 posts")
 
-    def test_one_request_follows_a_sign_in(self):
+    def test_listing_the_collections_opens_one_page_and_asks_nothing_else(self):
         self.ready()
-        self.assertEqual([p.split("?")[0] for _, p, _ in self.ig.requests("/api/")],
-                         ["/api/v1/collections/list/"])
+        self.assertEqual(self.ig.requests("/api/"), [])
+        self.assertEqual([p for _, p, _ in self.ig.requests("/saved/")], ["/me/saved/"])
 
     def test_a_refusal_after_signing_in_is_not_repeated(self):
-        for status, message, title in [
-                (403, "login_required", "Instagram asked you to sign in again"),
-                (429, "Try later", "Instagram asked to slow down")]:
-            with self.subTest(message):
-                self.ig.api = lambda h, *_: self.ig.json(h, status, {"message": message})
+        for status, body, title in [
+                (403, b"No", "Instagram asked you to sign in again"),
+                (429, b"Try later", "Instagram asked to slow down"),
+                (429, b"", "Instagram asked to slow down")]:
+            with self.subTest((status, body)):
+                self.ig.saved_page = status, body
                 self.ig.log.clear()
                 self.start()
                 self.until("welcome")
@@ -245,11 +247,51 @@ class AppTest(unittest.TestCase):
                 self.until("problem")
                 time.sleep(2.5)
                 self.assertEqual(self.text("problem-title"), title)
-                self.assertEqual(len(self.ig.requests("/api/")), 1)
+                self.assertEqual(len(self.ig.requests("/saved/")), 1)
+                self.assertEqual(self.ig.requests("/api/"), [])
+                self.assertNotIn("/me/", self.app.state["error"])
+                if status == 429:
+                    self.assertIn("/you/saved/", self.app.state["error"])
                 self.app.quit.set()
                 self.app.wait()
                 shutil.rmtree(self.work / "home")
-        self.assertIn("HTTP 429 from /api/v1/collections/list/: Try later", self.app.state["error"])
+
+    def test_a_long_list_of_collections_is_complete(self):
+        self.ig.collections += [(str(200 + i), f"Story {i}", []) for i in range(30)]
+        self.ready()
+        self.assertEqual(self.js("document.querySelectorAll('#collections li').length"), 32)
+
+    def test_the_name_can_come_from_the_menu(self):
+        self.ig.home = fake_instagram.MENU
+        self.ready()
+        self.assertIn("Protest: footage", self.text("collections"))
+
+    def test_no_collections_is_not_a_problem(self):
+        self.ig.collections = []
+        self.ready()
+        self.assertTrue(self.js("document.getElementById('unlisted').hidden"))
+        self.begin("Everything")
+        self.assertEqual(self.text("done-title"), "Saved 1 post")
+
+    def test_everything_can_be_saved_when_the_collections_cannot_be_read(self):
+        self.ig.saved_page = 200, b"<title>New design</title><a href='/me/saved/'>Saved</a>"
+        self.start()
+        self.until("welcome")
+        self.click("[data-do=sign_in]")
+        self.submit_form()
+        self.until("choose", 45)
+        self.set("folder", str(self.out), "change")
+        self.assertIn("could not be read", self.text("unlisted"))
+        self.begin("Everything")
+        self.assertEqual(self.text("done-title"), "Saved 6 posts")
+
+    def test_a_collection_that_does_not_open_is_reported(self):
+        real = self.ig.api
+        self.ig.api = lambda h, path, q: self.ig.json(h, 404, {}) if "collection/102" in path else real(h, path, q)
+        self.ready()
+        self.begin("Protest", "Sources")
+        self.assertEqual(self.text("done-title"), "Saved 4 posts")
+        self.assertIn("did not open this collection", self.js("document.getElementById('missed-list').textContent"))
 
     def test_confirmation_request_at_start(self):
         self.ready()
@@ -366,13 +408,6 @@ class AppTest(unittest.TestCase):
         self.app.wait()
         self.start()
         self.until("welcome")
-
-    def test_collection_names_can_come_from_the_saved_page(self):
-        self.ig.list_status = 404
-        self.ready()
-        self.assertIn("Protest: footage", self.text("collections"))
-        self.begin("Sources")
-        self.assertEqual(self.text("done-title"), "Saved 2 posts")
 
     def test_other_folders_are_not_filled_up(self):
         self.out.mkdir()

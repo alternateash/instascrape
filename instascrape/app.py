@@ -33,7 +33,7 @@ class App:
         self._busy = threading.Lock()
         self._push_lock = threading.Lock()
         self.state = {"screen": "loading", "version": __version__,
-                      "collections": [], "error": "", "progress": None, "checked": None}
+                      "collections": [], "unlisted": "", "error": "", "progress": None, "checked": None}
         self._set_folder(self.settings.get("folder") or str(system.default_archive()), push=False)
 
         self.browser = Browser(folder / "browser", WINDOW.as_uri(), extra_args=browser_args)
@@ -112,7 +112,8 @@ class App:
 
     def _list(self) -> None:
         self.push(screen="loading")
-        self.push(screen="choose", collections=self.instagram.collections(), progress=None)
+        collections = self.instagram.collections()
+        self.push(screen="choose", collections=collections, unlisted=self.instagram.unlisted, progress=None)
 
     def do_ready(self) -> None:
         self.push()
@@ -140,7 +141,7 @@ class App:
             page.close()
             self.sign_in_page = None
         self.window.show()
-        # One request follows a sign-in, after a moment. If Instagram refuses it,
+        # The Saved page is opened once, after a moment. If Instagram refuses,
         # the person is told; it is never repeated by itself.
         self.push(screen="loading")
         if self.quit.wait((self.pace or Pace()).between_pages):

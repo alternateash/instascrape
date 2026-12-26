@@ -18,7 +18,30 @@ JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + bytes(range(256)) * 8 + b"\xff\xd9"
 MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + bytes(range(256)) * 6000
 CDN = "https://scontent.cdninstagram.com"
 PAGE_SIZE = 3
+ROW = 8  # collections the Saved page shows before it is scrolled
 ACCOUNT = "4242424242424242"  # long enough never to turn up in a fingerprint by chance
+
+
+# Every page names the signed-in person in its data, and in the menu.
+VIEWER = '<script type="application/json">{"require":[["PolarisViewer",[],{"data":{"id":"178","username":"me"}}]]}</script>'
+MENU = '<nav><a href="/explore/">Explore</a><a href="/me/"><img alt="Profilbild von me"></a></nav>'
+
+# Like the real one: no collections on a narrow page, more of them on scrolling.
+SAVED = """<title>Saved</title>%s<main><a href="/me/saved/all-posts/">All posts</a></main><script>
+const all = %s, main = document.querySelector('main');
+function more() {
+  if (innerWidth < 1000) return setTimeout(more, 200);
+  for (const [id, name] of all.splice(0, %d)) {
+    const a = document.createElement('a');
+    a.href = `/me/saved/x-${id}/${id}/`; a.textContent = name; a.style = 'display:block;height:400px';
+    main.append(a);
+  }
+  const end = document.createElement('p');
+  end.style.height = '1px'; main.append(end);
+  new IntersectionObserver((seen, o) => { if (seen[0].isIntersecting) { o.disconnect(); end.remove(); if (all.length) setTimeout(more, 100); } }).observe(end);
+}
+setTimeout(more, 300);
+</script>"""
 
 
 def image(name, w=1080, h=1350):
@@ -63,7 +86,8 @@ class FakeInstagram:
         self.fail_feed_after = None    # (number of feed answers, status, body)
         self.media_status = {}         # path fragment -> status
         self.media_body = {}           # path fragment -> bytes
-        self.list_status = 200
+        self.saved_page = None         # (status, body) instead of the Saved page
+        self.home = VIEWER
         self.challenge = False         # Instagram wants something confirmed
         self.log = []                  # (host, path, headers)
         self.feed_answers = 0
@@ -149,23 +173,18 @@ class FakeInstagram:
                 return self.json(h, 401, {"message": "login_required", "status": "fail"})
             return self.api(h, url.path[8:], {k: v[0] for k, v in parse_qs(url.query).items()})
         if url.path.endswith("/saved/"):
-            links = "".join(f'<a href="/me/saved/x-{i}/{cid}/">{name}</a>'
-                            for i, (cid, name, _) in enumerate(self.collections))
-            return self.send(h, 200, f"<title>Saved</title>{links}".encode(), "text/html")
-        return self.send(h, 200, b"<title>Instagram</title>home", "text/html")
+            if self.saved_page:
+                return self.send(h, self.saved_page[0], self.saved_page[1], "text/html")
+            names = json.dumps([[i, n] for i, n, _ in self.collections])
+            return self.send(h, 200, (SAVED % (self.home, names, ROW)).encode(), "text/html")
+        return self.send(h, 200, f"<title>Instagram</title>{self.home if signed_in else ''}home".encode(), "text/html")
 
     def api(self, h, path, query):
+        # Instagram stopped answering these two in 2026.
         if path == f"users/{ACCOUNT}/info/":
-            return self.json(h, 200, {"user": {"username": "me"}})
+            return self.send(h, 429, b"", "text/html")
         if path == "collections/list/":
-            if self.list_status != 200:
-                return self.send(h, self.list_status, b"<html>not here</html>", "text/html")
-            items = [{"collection_id": "ALL_MEDIA_AUTO_COLLECTION", "collection_name": "All Posts",
-                      "collection_type": "ALL_MEDIA_AUTO_COLLECTION",
-                      "collection_media_count": len(self.everything())}]
-            items += [{"collection_id": i, "collection_name": n, "collection_type": "MEDIA",
-                       "collection_media_count": len(p)} for i, n, p in self.collections]
-            return self.json(h, 200, {"items": items, "more_available": False})
+            return self.send(h, 200, b"<!DOCTYPE html><html></html>", "text/html")
         self.feed_answers += 1
         if self.fail_feed_after and self.feed_answers > self.fail_feed_after[0]:
             _, status, body = self.fail_feed_after

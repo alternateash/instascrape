@@ -382,6 +382,18 @@ class Page:
             time.sleep(0.2)
         raise FetchFailed("The page took too long to load.", offline=True)
 
+    def set_size(self, width: int, height: int) -> None:
+        """Lay a hidden page out like a window of this size. It has none itself."""
+        self.call("Emulation.setDeviceMetricsOverride", {
+            "width": width, "height": height, "deviceScaleFactor": 0, "mobile": False})
+
+    def draw(self) -> None:
+        """Browsers do not draw hidden pages, and lists only grow when drawn."""
+        try:
+            self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 1}, timeout=15)
+        except CDPError:
+            pass
+
     def show(self) -> None:
         self.browser.call("Target.activateTarget", {"targetId": self.target})
 

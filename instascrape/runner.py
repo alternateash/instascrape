@@ -25,7 +25,7 @@ TOO_MANY_FAILURES = 8  # in a row: something is wrong, so stop asking
 
 @dataclass
 class Choice:
-    collections: List[dict]        # [{id, name, count}]; ignored for everything
+    collections: List[dict]        # [{id, name}]; ignored for everything
     everything: bool = False
     since: str = ""                # YYYY-MM-DD, inclusive, by the date posted (UTC)
     until: str = ""
@@ -38,10 +38,6 @@ class Choice:
 
     def by_position(self, position: int) -> bool:
         return position >= self.first and (self.last is None or position <= self.last)
-
-    def expected(self, count: Optional[int]) -> Optional[int]:
-        """How many entries of a collection will be looked at."""
-        return count if count is None or self.last is None else min(count, self.last)
 
 
 @dataclass
@@ -58,14 +54,12 @@ class Pace:
 @dataclass
 class Progress:
     looked: int = 0
-    total: Optional[int] = None
     saved: int = 0
     already: int = 0
     missed: List[dict] = field(default_factory=list)
     collection: str = ""
     current: str = ""
     waiting: str = ""              # "", "rest" or "connection"
-    seconds_left: Optional[int] = None
     ended: str = ""                # "", "finished", "stopped" or an InstagramStop.kind
     detail: str = ""
 
@@ -146,14 +140,7 @@ class Runner:
         return p
 
     def _run(self) -> None:
-        self._started = time.monotonic()
         chosen = [c for c in self.choice.collections if c["id"] != EVERYTHING]
-        whole = next((c for c in self.choice.collections if c["id"] == EVERYTHING), None)
-        if self.choice.everything:
-            self.progress.total = whole.get("count") if whole else None
-        else:
-            counts = [self.choice.expected(c.get("count")) for c in chosen]
-            self.progress.total = None if None in counts else sum(counts)  # type: ignore[arg-type]
         for c in chosen:
             self._collection(c)
         if self.choice.everything:
@@ -179,15 +166,15 @@ class Runner:
                         self._seen.add(code)
                     if self.choice.by_position(position) and code not in skip:
                         self._post(raw, collection, position)
-                    self._estimate()
                     self._report(p)
                     if self._stop.is_set():
                         raise Stopped
                 past_the_end = self.choice.last is not None and position >= self.choice.last
                 if past_the_end and not self.choice.everything:
                     return
-        except NotFound as e:
-            self._miss(collection, position, None, str(e))
+        except NotFound:
+            self._miss(collection, position, None, "Instagram did not open this collection (HTTP 404). "
+                       "Choose Everything to save its posts without it.")
 
     def _post(self, raw: dict, collection: dict, position: int) -> None:
         p, code = self.progress, raw.get("code")
@@ -253,9 +240,3 @@ class Runner:
     def _miss(self, collection: dict, position: int, url: Optional[str], reason: str) -> None:
         self.progress.missed.append({"collection": collection["name"], "position": position,
                                      "url": url, "reason": reason})
-
-    def _estimate(self) -> None:
-        p = self.progress
-        if p.total and p.looked >= 5:
-            each = (time.monotonic() - self._started) / p.looked
-            p.seconds_left = int(each * max(0, p.total - p.looked))

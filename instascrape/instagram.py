@@ -71,16 +71,38 @@ FETCH = """(async (path) => {
 WHO = """({host: location.host, path: location.pathname,
   id: (document.cookie.match(/(?:^|; )ds_user_id=(\\d+)/) || [])[1] || null})"""
 
-SAVED_LINKS = """[...document.querySelectorAll('a[href*="/saved/"]')].map(a =>
-  [a.getAttribute('href'), (a.innerText || a.getAttribute('aria-label') || '').trim()])"""
+# The person's own user name. Instagram writes it into the pages it serves to
+# them, and links it from the menu, so there is no need to look it up.
+NAME = r"""(() => {
+  for (const s of document.scripts) {
+    const at = s.textContent.indexOf('"PolarisViewer"');
+    const name = at < 0 ? null : s.textContent.slice(at, at + 8000).match(/"username":"([\w.]+)"/);
+    if (name) return name[1];
+  }
+  const own = [...document.querySelectorAll('a[href^="/"]')].find(a => !a.closest('main')
+    && a.querySelector('img') && /^\/[\w.]+\/$/.test(a.getAttribute('href')));
+  return own ? own.getAttribute('href').slice(1, -1) : null;
+})()"""
+
+# Reads the links on the Saved page, then scrolls down so that it loads more.
+SAVED_LINKS = """(() => {
+  const links = [...document.querySelectorAll('a[href*="/saved/"]')].map(a =>
+    [a.getAttribute('href'), (a.innerText || a.getAttribute('aria-label') || '').trim()]);
+  scrollTo(0, document.documentElement.scrollHeight);
+  return links;
+})()"""
+
+# How Instagram answered when a page was opened, in the form classify() takes.
+ARRIVED = """({url: location.href, text: '{}',
+  status: performance.getEntriesByType('navigation')[0]?.responseStatus || 200})"""
 
 CONFIRMING = ("/challenge", "/auth_platform", "/accounts/suspended")
 UNFINISHED = ("/accounts/login", "/two_factor", *CONFIRMING)
 
 
 def _anonymous(path: str) -> str:
-    """An address without account or collection numbers, for error reports."""
-    return re.sub(r"\d{3,}", "0", path)
+    """An address that does not say whose account it is, for error reports."""
+    return re.sub(r"\d{3,}", "0", re.sub(r"^/[^/]+/saved/", "/you/saved/", path))
 
 
 def classify(reply: dict) -> dict:
@@ -122,6 +144,7 @@ class Instagram:
     def __init__(self, browser: Browser):
         self.browser = browser
         self._page: Optional[Page] = None
+        self.unlisted = ""  # why the collections could not be listed
         # Set by the runner. The first waits between two pages of a list; the
         # second waits for the connection and says whether to try again.
         self.pause: Callable[[], None] = lambda: None
@@ -138,6 +161,8 @@ class Instagram:
             except FetchFailed:
                 page.close()
                 raise Offline("Instagram could not be reached.") from None
+            # Without a size, Instagram leaves out the collections, as on a phone.
+            page.set_size(1280, 1400)
             self._page = page
         return self._page
 
@@ -196,48 +221,60 @@ class Instagram:
     # ---- saved posts
 
     def collections(self) -> List[dict]:
-        """[{id, name, count}], with everything saved as the first entry."""
-        total: Optional[int] = None
-        found: Dict[str, dict] = {}
+        """[{id, name}], with everything saved as the first entry."""
+        self.unlisted = ""
         try:
-            for data in self._pages(
-                    "collections/list/",
-                    collection_types='["ALL_MEDIA_AUTO_COLLECTION","MEDIA"]',
-                    include_public_only=0, get_cover_media_lists="false"):
-                for c in data["items"]:
-                    cid, count = str(c.get("collection_id")), c.get("collection_media_count")
-                    if c.get("collection_type") == "ALL_MEDIA_AUTO_COLLECTION" or not cid.isdigit():
-                        total = count if c.get("collection_type") == "ALL_MEDIA_AUTO_COLLECTION" else total
-                        continue
-                    found[cid] = {"id": cid, "count": count,
-                                  "name": str(c.get("collection_name") or "Untitled")}
-        except (NotFound, Changed):
-            found = self._collections_from_page()
-        return [{"id": EVERYTHING, "name": "Everything", "count": total}, *found.values()]
+            found = self._collections()
+        except (NotFound, Changed) as e:
+            # Everything can still be saved: that list has its own address.
+            found, self.unlisted = {}, str(e)
+        return [{"id": EVERYTHING, "name": "Everything"},
+                *({"id": i, "name": name} for i, name in found.items())]
 
-    def _collections_from_page(self) -> Dict[str, dict]:
-        """Fallback: read the names off the person's own Saved page."""
-        account = self.signed_in_on(self.page)
-        self.pause()
-        user = self.get(f"users/{account}/info/").get("user") or {}
-        if not user.get("username"):
-            raise Changed("The list of collections could not be read.")
-        self.pause()
-        try:
-            self.page.go(f"{HOME}{user['username']}/saved/")
-        except FetchFailed:
-            raise Offline("Instagram could not be reached.") from None
-        found: Dict[str, dict] = {}
-        for _ in range(20):
-            for href, text in self.page.run(SAVED_LINKS) or []:
-                m = re.search(r"/saved/([^/]+)/(\d+)/?$", urlparse(href).path)
-                if m:
-                    name = text.splitlines()[0] if text else unquote(m[1]).replace("-", " ")
-                    found[m[2]] = {"id": m[2], "name": name, "count": None}
-            if found:
+    def _collections(self) -> Dict[str, str]:
+        """The names on the person's own Saved page, by number."""
+        name = None
+        for _ in range(30):
+            name = self._look(NAME)
+            if name or self.browser.gone.wait(0.5):
                 break
-            self.browser.gone.wait(0.5)
+        if not name:
+            raise Changed("Instagram's page does not say who is signed in.")
+        self._visit(f"{name}/saved/")
+        found: Dict[str, str] = {}
+        links, understood, still = [], False, 0
+        while still < (5 if understood else 25):
+            links, before = self._look(SAVED_LINKS) or [], len(found)
+            for href, text in links:
+                path = urlparse(href).path
+                understood = understood or path.rstrip("/").endswith("/saved/all-posts")
+                m = re.search(r"/saved/([^/]+)/(\d+)/?$", path)
+                if m:
+                    understood = True
+                    found[m[2]] = text.splitlines()[0] if text else unquote(m[1]).replace("-", " ")
+            still = 0 if len(found) > before else still + 1
+            self.page.draw()
+            if self.browser.gone.wait(1):
+                break
+        if not understood:
+            raise Changed(f"No collections among the {len(links)} saved links on the Saved page.")
         return found
+
+    def _look(self, script: str):
+        try:
+            return self.page.run(script, timeout=20)
+        except CDPError:
+            return None  # between two pages
+
+    def _visit(self, path: str) -> None:
+        """Open one of Instagram's pages, and stop if it was refused."""
+        try:
+            self.page.go(HOME + path)
+        except FetchFailed as e:
+            if "RESPONSE_CODE" in str(e):  # an error without any explanation
+                raise SlowDown(f"No page at {_anonymous('/' + path)}: {e}") from None
+            raise Offline("Instagram could not be reached.") from None
+        classify(self.page.run(ARRIVED))
 
     def saved(self, collection: str) -> Iterator[List[dict]]:
         """Pages of raw posts, the most recently saved first."""
