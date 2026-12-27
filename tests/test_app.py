@@ -333,6 +333,42 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.text("done-title"), "Saved 4 posts")
         self.assertIn("did not open this collection", self.js("document.getElementById('missed-list').textContent"))
 
+    def home_page(self, answer):
+        """Let `answer` deal with requests for the front page."""
+        real, asked = self.ig.handle, []
+
+        def handle(h):
+            if h.path == "/" and h.command == "GET":
+                asked.append(h.path)
+                if answer(h, len(asked)):
+                    return
+            real(h)
+        self.ig.handle = handle
+        return asked
+
+    def test_a_connection_that_fails_for_a_moment_at_the_start(self):
+        def answer(h, number):
+            if self.dropping:
+                h.close_connection = True
+                h.connection.shutdown(2)
+                return True
+        self.dropping = True
+        asked = self.home_page(answer)
+        self.start()
+        while not asked:
+            time.sleep(0.05)
+        time.sleep(1)
+        self.dropping = False
+        self.until("welcome")
+
+    def test_a_refusal_at_the_start_is_not_repeated(self):
+        asked = self.home_page(lambda h, number: self.ig.send(h, 429, b"", "text/html") or True)
+        self.start()
+        self.until("problem")
+        self.assertEqual(self.text("problem-title"), "Instagram asked to slow down")
+        time.sleep(3)
+        self.assertEqual(len(asked), 1)
+
     def test_confirmation_request_at_start(self):
         self.ready()
         self.app.quit.set()

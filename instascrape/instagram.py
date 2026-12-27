@@ -190,15 +190,24 @@ class Instagram:
     @property
     def page(self) -> Page:
         if self._page is None:
-            page = self.browser.open_page(HOME, visible=False)
+            page = self.browser.open_page("about:blank", visible=False)
             try:
-                page.wait_loaded()
-            except FetchFailed:
+                page.set_size(*SIZE)
+                self._arrive(page)
+            except (InstagramStop, CDPError):
                 page.close()
-                raise Offline("Instagram could not be reached.") from None
-            page.set_size(*SIZE)
+                raise
             self._page = page
         return self._page
+
+    def _arrive(self, page: Page) -> None:
+        """Open the front page. A connection can fail for a moment, as after sleep."""
+        for left in (2, 1, 0):
+            try:
+                return self._go(page, "")
+            except Offline:
+                if not left or self.browser.gone.wait(2):
+                    raise
 
     @property
     def reader(self) -> Page:
@@ -339,14 +348,17 @@ class Instagram:
             return None  # between two pages
 
     @staticmethod
-    def _visit(page: Page, path: str) -> None:
-        """Open one of Instagram's pages, and stop if it was refused."""
+    def _go(page: Page, path: str) -> None:
         try:
             page.go(HOME + path)
         except FetchFailed as e:
             if "RESPONSE_CODE" in str(e):  # an error without any explanation
                 raise SlowDown(f"No page at {_anonymous('/' + path)}: {e}") from None
             raise Offline(f"Instagram could not be reached ({e}).") from None
+
+    def _visit(self, page: Page, path: str) -> None:
+        """Open one of Instagram's pages, and stop if it was refused."""
+        self._go(page, path)
         classify(page.run(ARRIVED))
 
     def saved(self, collection: str) -> Iterator[List[dict]]:
