@@ -15,11 +15,12 @@ import re
 from typing import Callable, Dict, Iterator, List, Optional
 from urllib.parse import unquote, urlencode, urlparse
 
-from .browser import Browser, CDPError, FetchFailed, Page
+from .browser import Browser, CDPError, FetchFailed, Page, Stopped
 
 HOME = "https://www.instagram.com/"
 SIGN_IN = "https://www.instagram.com/accounts/login/"
 EVERYTHING = "everything"  # our id for "all saved posts"
+SIZE = (1280, 1400)  # of a page that lists collections; narrow ones leave them out
 MEDIA_HOSTS = (".cdninstagram.com", ".fbcdn.net")
 
 
@@ -108,7 +109,7 @@ def _anonymous(path: str) -> str:
 def classify(reply: dict) -> dict:
     """Turn Instagram's answer into data, or into the right reason to stop."""
     if not reply or reply.get("offline"):
-        raise Offline("Instagram could not be reached.")
+        raise Offline(f"Instagram could not be reached ({(reply or {}).get('offline')}).")
     status, url = reply["status"], urlparse(reply["url"])
     if url.path.startswith("/accounts/login"):
         raise SignedOut("Instagram asked for a new sign-in.")
@@ -141,10 +142,13 @@ def classify(reply: dict) -> dict:
 
 
 class Instagram:
+    look_every = 1.0  # seconds, while a list of collections grows
+
     def __init__(self, browser: Browser):
         self.browser = browser
         self._page: Optional[Page] = None
         self.unlisted = ""  # why the collections could not be listed
+        self._draws = True  # whether this browser draws hidden pages
         # Set by the runner. The first waits between two pages of a list; the
         # second waits for the connection and says whether to try again.
         self.pause: Callable[[], None] = lambda: None
@@ -161,8 +165,7 @@ class Instagram:
             except FetchFailed:
                 page.close()
                 raise Offline("Instagram could not be reached.") from None
-            # Without a size, Instagram leaves out the collections, as on a phone.
-            page.set_size(1280, 1400)
+            page.set_size(*SIZE)
             self._page = page
         return self._page
 
@@ -235,16 +238,32 @@ class Instagram:
         """The names on the person's own Saved page, by number."""
         name = None
         for _ in range(30):
-            name = self._look(NAME)
+            name = self._look(self.page, NAME)
             if name or self.browser.gone.wait(0.5):
                 break
         if not name:
             raise Changed("Instagram's page does not say who is signed in.")
-        self._visit(f"{name}/saved/")
+        address = f"{name}/saved/"
+        found = self._names(self.page, address, hidden=True) if self._draws else None
+        if found is None:
+            # This browser does not draw what is out of sight: show it meanwhile.
+            self._draws = False
+            page = self.browser.open_page("about:blank", visible=True)
+            try:
+                page.set_size(*SIZE)
+                found = self._names(page, address)
+            finally:
+                page.close()
+        return found or {}
+
+    def _names(self, page: Page, address: str, hidden: bool = False) -> Optional[Dict[str, str]]:
+        self._visit(page, address)
         found: Dict[str, str] = {}
         links, understood, still = [], False, 0
         while still < (5 if understood else 25):
-            links, before = self._look(SAVED_LINKS) or [], len(found)
+            if hidden and not page.draw():
+                return None
+            links, before = self._look(page, SAVED_LINKS) or [], len(found)
             for href, text in links:
                 path = urlparse(href).path
                 understood = understood or path.rstrip("/").endswith("/saved/all-posts")
@@ -253,28 +272,29 @@ class Instagram:
                     understood = True
                     found[m[2]] = text.splitlines()[0] if text else unquote(m[1]).replace("-", " ")
             still = 0 if len(found) > before else still + 1
-            self.page.draw()
-            if self.browser.gone.wait(1):
+            if self.browser.gone.wait(self.look_every):
                 break
         if not understood:
             raise Changed(f"No collections among the {len(links)} saved links on the Saved page.")
         return found
 
-    def _look(self, script: str):
+    @staticmethod
+    def _look(page: Page, script: str):
         try:
-            return self.page.run(script, timeout=20)
+            return page.run(script, timeout=20)
         except CDPError:
             return None  # between two pages
 
-    def _visit(self, path: str) -> None:
+    @staticmethod
+    def _visit(page: Page, path: str) -> None:
         """Open one of Instagram's pages, and stop if it was refused."""
         try:
-            self.page.go(HOME + path)
+            page.go(HOME + path)
         except FetchFailed as e:
             if "RESPONSE_CODE" in str(e):  # an error without any explanation
                 raise SlowDown(f"No page at {_anonymous('/' + path)}: {e}") from None
-            raise Offline("Instagram could not be reached.") from None
-        classify(self.page.run(ARRIVED))
+            raise Offline(f"Instagram could not be reached ({e}).") from None
+        classify(page.run(ARRIVED))
 
     def saved(self, collection: str) -> Iterator[List[dict]]:
         """Pages of raw posts, the most recently saved first."""
@@ -301,6 +321,9 @@ class Instagram:
             raise FetchFailed("The file is not on Instagram's servers.", status=1)
         try:
             return self.page.download(url, path, stopped)
+        except Stopped:
+            self.drop_page()  # also ends a download that is still going on
+            raise
         except CDPError as e:
             self.drop_page()
             raise FetchFailed(str(e), offline=True) from None

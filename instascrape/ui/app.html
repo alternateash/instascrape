@@ -306,7 +306,7 @@ window.show = next => {
     const [t, advice] = WHY[state.kind] || WHY.error;
     $('problem-title').textContent = t;
     $('problem-text').textContent = advice || 'Try again. If it keeps happening, please report it.';
-    $('problem-technical').hidden = !['slow_down', 'changed', 'error'].includes(state.kind);
+    $('problem-technical').hidden = !['slow_down', 'changed', 'error', 'offline'].includes(state.kind);
     $('problem-detail').textContent = `${state.error} (InstaScrape ${state.version})`;
     $('problem-sign-in').hidden = state.kind !== 'signed_out';
     $('problem-confirm').hidden = state.kind !== 'attention';

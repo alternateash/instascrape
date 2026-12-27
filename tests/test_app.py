@@ -8,10 +8,13 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from instascrape import archive
 from instascrape.app import App
+from instascrape.browser import Page
+from instascrape.instagram import Instagram
 from instascrape.runner import Pace
 from tests import fake_instagram
 from tests.fake_instagram import ACCOUNT, FakeInstagram, album, image, post, reel, video
@@ -21,6 +24,7 @@ FAST = dict(between_posts=0, between_pages=0, rest=0, reconnect=0.05, reconnect_
 
 class AppTest(unittest.TestCase):
     def setUp(self):
+        Instagram.look_every = 0.3
         self.work = Path(tempfile.mkdtemp())
         self.out = self.work / "archive"
         self.ig = FakeInstagram(self.work)
@@ -230,7 +234,8 @@ class AppTest(unittest.TestCase):
     def test_listing_the_collections_opens_one_page_and_asks_nothing_else(self):
         self.ready()
         self.assertEqual(self.ig.requests("/api/"), [])
-        self.assertEqual([p for _, p, _ in self.ig.requests("/saved/")], ["/me/saved/"])
+        # Twice where the browser does not draw hidden pages.
+        self.assertIn([p for _, p, _ in self.ig.requests("/saved/")], (["/me/saved/"], ["/me/saved/"] * 2))
 
     def test_a_refusal_after_signing_in_is_not_repeated(self):
         for status, body, title in [
@@ -260,6 +265,14 @@ class AppTest(unittest.TestCase):
         self.ig.collections += [(str(200 + i), f"Story {i}", []) for i in range(30)]
         self.ready()
         self.assertEqual(self.js("document.querySelectorAll('#collections li').length"), 32)
+
+    def test_the_list_is_complete_where_hidden_pages_are_not_drawn(self):
+        self.ig.collections += [(str(200 + i), f"Story {i}", []) for i in range(30)]
+        with unittest.mock.patch.object(Page, "draw", return_value=False):
+            self.ready()
+        self.assertEqual(self.js("document.querySelectorAll('#collections li').length"), 32)
+        pages = [t["url"] for t in self.app.browser.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+        self.assertEqual(len(pages), 1, pages)  # only the window: the other one was closed
 
     def test_the_name_can_come_from_the_menu(self):
         self.ig.home = fake_instagram.MENU
@@ -363,6 +376,39 @@ class AppTest(unittest.TestCase):
         self.ready()
         self.begin("Protest")
         self.assertEqual(self.text("done-title"), "Saved 4 posts")
+
+    def test_a_file_that_arrives_in_part_is_loaded_again(self):
+        real, tries = self.ig.media, []
+
+        def cut_short(h, path):
+            if "al2.mp4" in path and not tries:
+                tries.append(path)
+                h.send_response(200)
+                h.send_header("Content-Length", "5000")
+                h.send_header("Access-Control-Allow-Origin", "https://www.instagram.com")
+                h.end_headers()
+                h.wfile.write(b"\x00\x00\x00\x18ftypmp42")
+                h.wfile.flush()
+                return h.connection.shutdown(2)
+            real(h, path)
+        self.ig.media = cut_short
+        self.ready()
+        self.begin("Protest")
+        self.assertEqual((self.text("done-title"), len(tries)), ("Saved 4 posts", 1))
+        self.assertEqual(archive.verify(self.out)["changed"], [])
+
+    def test_a_refused_file_is_not_called_a_lost_connection(self):
+        self.ig.media_open = False
+        self.ready(reconnect=60)
+        self.begin("Sources")
+        self.assertIn("refused to load the file", self.js("document.getElementById('missed-list').textContent"))
+
+    def test_a_warning_from_the_media_servers_stops_the_run(self):
+        self.ig.media_status = {"PHOTO_1": 429}
+        self.ready()
+        self.begin("Sources")
+        self.assertEqual(self.text("done-title"), "Instagram asked to slow down")
+        self.assertEqual(self.codes(), [])
 
     def test_stop_works_while_a_download_hangs(self):
         waiting = threading.Event()

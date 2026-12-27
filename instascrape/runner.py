@@ -230,7 +230,7 @@ class Runner:
                     raise
                 attempt += 1
                 if not self._reconnect(attempt):
-                    raise Offline("The connection was lost.") from None
+                    raise Offline(f"A photo or video could not be reached ({e}).") from None
 
     def _rest_if_due(self) -> None:
         if self._fetched >= self.pace.rest_after:

@@ -86,6 +86,7 @@ class FakeInstagram:
         self.fail_feed_after = None    # (number of feed answers, status, body)
         self.media_status = {}         # path fragment -> status
         self.media_body = {}           # path fragment -> bytes
+        self.media_open = True         # whether pages may read the files
         self.saved_page = None         # (status, body) instead of the Saved page
         self.home = VIEWER
         self.challenge = False         # Instagram wants something confirmed
@@ -201,6 +202,12 @@ class FakeInstagram:
                            "more_available": more, **({"next_max_id": str(start + PAGE_SIZE)} if more else {})})
 
     def media(self, h, path):
+        # Like the real servers, these let a page of Instagram read their files,
+        # and refuse a request that does not say where it comes from.
+        origin = h.headers.get("Origin") if self.media_open else None
+        allowed = [("Vary", "Origin"), *([("Access-Control-Allow-Origin", origin),
+                                          ("Cross-Origin-Resource-Policy", "cross-origin")] if origin
+                                         else [("Cross-Origin-Resource-Policy", "same-origin")])]
         for fragment, status in self.media_status.items():
             if fragment in path:
                 return self.send(h, status, b"no", "text/plain")
@@ -208,7 +215,7 @@ class FakeInstagram:
         if body is None:
             body = (MP4 if path.endswith(".mp4") else JPEG) + path.encode()
         self.send(h, 200, body, "video/mp4" if path.endswith(".mp4") else "image/jpeg",
-                  [("Last-Modified", "Fri, 14 Mar 2025 10:00:00 GMT")])
+                  [("Last-Modified", "Fri, 14 Mar 2025 10:00:00 GMT"), *allowed])
 
     def json(self, h, status, data):
         self.send(h, status, json.dumps(data).encode(), "application/json")
@@ -218,6 +225,9 @@ class FakeInstagram:
         h.send_response(status)
         h.send_header("Content-Type", kind)
         h.send_header("Content-Length", str(len(body)))
+        if kind == "text/html":
+            h.send_header("Content-Security-Policy",
+                          "connect-src *.instagram.com *.fbcdn.net *.cdninstagram.com 'self'")
         for k, v in headers:
             h.send_header(k, v)
         h.end_headers()

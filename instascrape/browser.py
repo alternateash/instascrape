@@ -329,22 +329,41 @@ class Browser:
         if visible:
             params = {"url": url, "newWindow": True, "width": 520, "height": 780}
             return Page(self, self.call("Target.createTarget", params)["targetId"])
-        try:
-            made = self.call("Target.createTarget", {"url": url, "hidden": True, "background": True})
-            return Page(self, made["targetId"])
-        except CDPError:
-            # Older browsers cannot keep a page out of sight: use a minimised window.
-            page = self.open_page(url, visible=True)
-            window = self.call("Browser.getWindowForTarget", {"targetId": page.target})["windowId"]
-            self.call("Browser.setWindowBounds",
-                      {"windowId": window, "bounds": {"windowState": "minimized"}})
-            return page
+        for _ in range(10):  # just after its start, a browser is not ready for this
+            try:
+                made = self.call("Target.createTarget", {"url": url, "hidden": True, "background": True})
+                return Page(self, made["targetId"])
+            except CDPError:
+                self.gone.wait(0.3)
+        # Older browsers cannot keep a page out of sight: use a minimised window.
+        page = self.open_page(url, visible=True)
+        window = self.call("Browser.getWindowForTarget", {"targetId": page.target})["windowId"]
+        self.call("Browser.setWindowBounds",
+                  {"windowId": window, "bounds": {"windowState": "minimized"}})
+        return page
+
+
+# Loads one file inside the page. Gives up when nothing arrives for a minute.
+LOAD = """async url => {
+  const stop = new AbortController();
+  let timer;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), 60000); };
+  try {
+    alive();
+    const r = await fetch(url, {credentials: 'omit', cache: 'no-store', signal: stop.signal});
+    if (r.status !== 200) { stop.abort(); return {status: r.status}; }
+    const parts = [], from = r.body.getReader();
+    for (let part; !(part = await from.read()).done;) { alive(); parts.push(new Blob([part.value])); }
+    return {status: 200, modified: r.headers.get('last-modified'), blob: new Blob(parts)};
+  } catch (e) { return {error: String(e)}; } finally { clearTimeout(timer); }
+}"""
 
 
 class Page:
     def __init__(self, browser: Browser, target: str):
         self.browser = browser
         self.target = target
+        self._loads: Optional[Dict[str, dict]] = None  # what became of the current download
         self.session = browser.call(
             "Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
         self.call("Page.enable")
@@ -387,12 +406,16 @@ class Page:
         self.call("Emulation.setDeviceMetricsOverride", {
             "width": width, "height": height, "deviceScaleFactor": 0, "mobile": False})
 
-    def draw(self) -> None:
-        """Browsers do not draw hidden pages, and lists only grow when drawn."""
+    def draw(self) -> bool:
+        """Draw a hidden page, because lists only grow when they are drawn.
+
+        Browsers do this only for a picture, and some not even then.
+        """
         try:
-            self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 1}, timeout=15)
+            self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 1}, timeout=5)
+            return True
         except CDPError:
-            pass
+            return False
 
     def show(self) -> None:
         self.browser.call("Target.activateTarget", {"targetId": self.target})
@@ -404,27 +427,35 @@ class Page:
             pass
 
     def download(self, url: str, path: Path, stopped: Callable[[], bool] = lambda: False) -> dict:
-        """Save url to path through the browser, hashing it on the way."""
-        frame = self.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
+        """Save url to path, hashing it on the way.
+
+        The page loads the file, like the photos and videos it shows itself, but
+        without cookies. Browsers refuse some of them when asked any other way.
+        """
+        if self._loads is None:
+            self.browser.on_event(self._watch)
+            self.call("Network.enable", {"maxTotalBufferSize": 0, "maxResourceBufferSize": 0})
+        self._loads = {}
         try:
-            res = self.browser.call("Network.loadNetworkResource", {
-                "frameId": frame, "url": url,
-                "options": {"disableCache": True, "includeCredentials": False},
-            }, self.session, timeout=300, stopped=stopped)["resource"]
-        except CDPError as e:
-            raise FetchFailed(str(e), offline=True) from None
-        status = int(res.get("httpStatusCode") or 0)
-        if not res.get("success") or not res.get("stream"):
-            name = res.get("netErrorName") or "no response"
-            raise FetchFailed(f"HTTP {status}" if status else name, status, offline=not status)
-        headers = {k.lower(): v for k, v in (res.get("headers") or {}).items()}
-        digest, size = hashlib.sha256(), 0
-        try:
+            out = self.browser.call("Runtime.evaluate", {
+                "expression": f"({LOAD})({json.dumps(url)})", "awaitPromise": True,
+                "objectGroup": "download"}, self.session, timeout=3600, stopped=stopped)
+            loaded = out["result"].get("objectId")
+            if not loaded:
+                raise CDPError("The page was closed during a download.")
+            info = self._inside(loaded, "{status: this.status, error: this.error, modified: this.modified}")["value"]
+            if info.get("error"):
+                raise self._failure(url, info["error"])
+            if info["status"] != 200:
+                raise FetchFailed(f"HTTP {info['status']}", info["status"])
+            blob = self._inside(loaded, "this.blob", by_value=False)["objectId"]
+            handle = "blob:" + self.call("IO.resolveBlob", {"objectId": blob})["uuid"]
+            digest, size = hashlib.sha256(), 0
             with open(path, "wb") as f:
                 while True:
                     if stopped():
                         raise Stopped
-                    part = self.call("IO.read", {"handle": res["stream"], "size": 4 << 20})
+                    part = self.call("IO.read", {"handle": handle, "size": 4 << 20})
                     data = part["data"]
                     raw = base64.b64decode(data) if part.get("base64Encoded") else data.encode()
                     f.write(raw)
@@ -432,13 +463,42 @@ class Page:
                     size += len(raw)
                     if part["eof"]:
                         break
+            return {"bytes": size, "sha256": digest.hexdigest(), "last_modified": info.get("modified")}
         finally:
             try:
-                self.call("IO.close", {"handle": res["stream"]})
+                self.call("Runtime.releaseObjectGroup", {"objectGroup": "download"}, timeout=10)
             except (BrowserGone, CDPError):
                 pass
-        expected = headers.get("content-length", "")
-        if expected.isdigit() and int(expected) != size and "content-encoding" not in headers:
-            raise FetchFailed(f"Only {size} of {expected} bytes arrived.", offline=True)
-        return {"bytes": size, "sha256": digest.hexdigest(),
-                "last_modified": headers.get("last-modified")}
+
+    def _inside(self, thing: str, expression: str, by_value: bool = True) -> dict:
+        return self.call("Runtime.callFunctionOn", {
+            "objectId": thing, "functionDeclaration": f"function () {{ return ({expression}); }}",
+            "returnByValue": by_value, "objectGroup": "download"})["result"]
+
+    def _watch(self, method: str, params: dict, session: Optional[str]) -> None:
+        """Note why a file did not load. A page is only told that it did not."""
+        if session != self.session or not method.startswith("Network."):
+            return
+        load = self._loads.setdefault(params.get("requestId"), {})
+        if method == "Network.requestWillBeSent":
+            load["url"] = params["request"]["url"]
+        elif method == "Network.responseReceivedExtraInfo":
+            load["status"] = params.get("statusCode") or 0
+        elif method == "Network.loadingFailed":
+            why = params.get("blockedReason") or (params.get("corsErrorStatus") or {}).get("corsError")
+            load["refused"] = bool(why) or "BLOCKED" in params["errorText"]
+            load["error"] = params["errorText"] + (f", {why}" if why else "")
+
+    def _failure(self, url: str, told: str) -> FetchFailed:
+        load: dict = {}
+        for _ in range(20):  # the reason can arrive just after the failure
+            load = next((one for one in list(self._loads.values()) if one.get("url") == url), {})
+            if load.get("error"):
+                break
+            time.sleep(0.05)
+        if load.get("status", 0) >= 400:
+            return FetchFailed(f"HTTP {load['status']}", load["status"])
+        reason = load.get("error") or told
+        if load.get("refused"):
+            return FetchFailed(f"The browser refused to load the file ({reason}).")
+        return FetchFailed(reason, offline=True)
