@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "instascrape"
 dynamic = ["version"]
-description = "Keep your own copy of the Instagram posts and reels you have saved."
+description = "Keep your own copy of Instagram posts and reels."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"

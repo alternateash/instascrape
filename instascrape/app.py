@@ -10,9 +10,10 @@ import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence
 
 from . import __version__, system
+from .account import read_name
 from .archive import Archive, is_archive, resolve_folder, verify
 from .browser import Browser, BrowserGone, CDPError, Page
 from .instagram import EVERYTHING, HOME, SIGN_IN, Instagram, InstagramStop, NeedsAttention, NotFound, SignedOut
@@ -38,7 +39,7 @@ class App:
             self._forget()
         self.state = {"screen": "loading", "version": __version__,
                       "collections": [], "unlisted": "", "error": "", "progress": None, "checked": None,
-                      "logged_out": False}
+                      "logged_out": False, "loading": "", "account": None, "account_error": ""}
         self._set_folder(self.settings.get("folder") or str(system.default_archive()), push=False)
 
         self.browser = Browser(folder / "browser", WINDOW.as_uri(), extra_args=browser_args)
@@ -120,7 +121,7 @@ class App:
         self.push(screen="welcome")
 
     def _list(self) -> None:
-        self.push(screen="loading")
+        self.push(screen="loading", loading="", account_error="")
         collections = self.instagram.collections()
         self.push(screen="choose", collections=collections, unlisted=self.instagram.unlisted, progress=None)
 
@@ -153,7 +154,7 @@ class App:
         self._remember(forget=False)
         # The Saved page is opened once, after a moment. If Instagram refuses,
         # the person is told; it is never repeated by itself.
-        self.push(screen="loading")
+        self.push(screen="loading", loading="")
         if self.quit.wait((self.pace or Pace()).between_pages):
             return
         self._list()
@@ -179,7 +180,8 @@ class App:
             self.instagram.sign_out(self.window)
             if self._busy.acquire(timeout=30):  # the run completes its archive
                 self._busy.release()
-            self.push(screen="welcome", collections=[], unlisted="", progress=None, error="", logged_out=True)
+            self.push(screen="welcome", collections=[], unlisted="", progress=None, error="",
+                      account=None, account_error="", loading="", logged_out=True)
             self.window.call("Page.reload")  # leaves no names behind in the window
         except (CDPError, BrowserGone):
             pass  # closed meanwhile: the profile is deleted next
@@ -228,19 +230,40 @@ class App:
             self.push(checked=verify(Path(self.state["folder"]["path"])))
         self._work(job)
 
+    def do_look_up(self, name: str) -> None:
+        """Open an account's page once, before anything is saved from it."""
+        def job():
+            self.push(screen="loading", loading=f"@{account}", account_error="")
+            try:
+                self.push(account=self.instagram.account(account))
+            except NotFound as e:
+                return self.push(screen="choose", account_error=str(e))
+            self.push(screen="range")
+        account = read_name(name)
+        if account:
+            self._work(job)
+        else:
+            self.push(account_error="Enter the name of an account, such as @instagram, or a link to it.")
+
+    def do_back(self) -> None:
+        self.push(screen="choose")
+
     # ---- running
 
-    def do_begin(self, everything: bool, ids: List[str], since: str = "", until: str = "",
-                 first: Optional[int] = None, last: Optional[int] = None) -> None:
+    def do_begin(self, everything: bool = False, ids: Sequence[str] = (), since: str = "", until: str = "",
+                 first: Optional[int] = None, last: Optional[int] = None,
+                 account: bool = False, kind: str = "both", only_new: bool = False) -> None:
         listed = self.state["collections"]
         choice = Choice(
             collections=listed if everything else
             [c for c in listed if c["id"] in ids and c["id"] != EVERYTHING],
-            everything=bool(everything),
+            everything=bool(everything), only_new=bool(only_new),
+            account=self.state["account"] if account else None,
+            kind=kind if kind in ("posts", "reels") else "both",
             since=since if re.fullmatch(r"\d{4}-\d\d-\d\d", since or "") else "",
             until=until if re.fullmatch(r"\d{4}-\d\d-\d\d", until or "") else "",
             first=max(1, int(first or 1)), last=int(last) if last else None)
-        if choice.collections:
+        if choice.account or choice.collections:
             self._work(lambda: self._run(choice))
 
     def _run(self, choice: Choice) -> None:
