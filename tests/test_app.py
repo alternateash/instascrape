@@ -239,7 +239,7 @@ class AppTest(unittest.TestCase):
 
     def test_a_refusal_after_signing_in_is_not_repeated(self):
         for status, body, title in [
-                (403, b"No", "Instagram asked you to sign in again"),
+                (403, b"No", "Instagram asked you to log in again"),
                 (429, b"Try later", "Instagram asked to slow down"),
                 (429, b"", "Instagram asked to slow down")]:
             with self.subTest((status, body)):
@@ -442,25 +442,70 @@ class AppTest(unittest.TestCase):
         self.until("welcome")
         self.sign_in()
 
-    def test_sign_in_is_remembered_until_signing_out(self):
+    def cookies(self):
+        return self.app.browser.call("Storage.getCookies")["cookies"]
+
+    def test_login_is_remembered_until_logging_out(self):
         self.ready()
         self.app.quit.set()
         self.app.wait()
         self.start()
         self.until("choose")
-        self.click("[data-do=sign_out]")
-        self.until("welcome")
+        self.assertNotEqual(self.cookies(), [])
+        self.ig.log.clear()
+        self.click("[data-do=log_out]")
+        self.until("welcome", 5)
+        self.assertEqual(self.cookies(), [])
+        self.assertEqual(self.ig.log, [])  # it needs no connection
+        self.assertIn("logged out", self.text("logged-out"))
+        self.assertNotIn("Protest", self.js("document.body.textContent"))
         self.app.quit.set()
         self.app.wait()
+        self.assertFalse((self.work / "home" / "browser").exists())
+        self.start()
+        self.sign_in()
+
+    def test_logging_out_during_a_run(self):
+        waiting = threading.Event()
+
+        def hang(h, path):
+            waiting.set()
+            time.sleep(30)
+        self.ready()
+        self.begin("Protest")
+        self.click("#again")
+        self.until("choose")
+        self.ig.media = hang
+        self.begin("Sources", "Protest", end="running")
+        self.assertTrue(waiting.wait(10))
+        self.click("[data-do=log_out]")
+        self.until("welcome", 5)
+        self.assertEqual(self.cookies(), [])
+        time.sleep(1)
+        self.until("welcome", 1)
+        self.assertEqual(len(self.codes()), 4)
+        self.assertEqual(archive.verify(self.out), {**archive.verify(self.out), "changed": [], "missing": []})
+        self.sign_in()
+
+    def test_a_crash_after_logging_out_leaves_no_profile(self):
+        self.ready()
+        self.click("[data-do=log_out]")
+        self.until("welcome", 5)
+        profile = self.work / "home" / "browser"
+        with unittest.mock.patch.object(self.app, "_forget"):
+            self.app.quit.set()
+            self.app.wait()
+        (profile / "trace").write_text("x")
         self.start()
         self.until("welcome")
+        self.assertFalse((profile / "trace").exists())
 
     def test_other_folders_are_not_filled_up(self):
         self.out.mkdir()
         (self.out / "thesis.docx").write_text("mine")
         self.ready()
         self.begin("Sources")
-        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["InstaScrape Archive", "thesis.docx"])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["InstaScrapedMedia", "thesis.docx"])
 
     def test_closing_the_window_ends_the_run_tidily(self):
         self.ready(between_posts=0.5)

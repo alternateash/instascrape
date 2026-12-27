@@ -7,7 +7,7 @@ Keep your own copy of the Instagram posts and reels you have saved. For journali
   <img src="docs/gallery.png" width="560" alt="A finished archive open in a browser: a grid of posts with search">
 </p>
 
-1. Sign in on Instagram's own page.
+1. Log in on Instagram's own page.
 2. Tick the collections you want, or everything. You can limit them by date or by position.
 3. Choose a folder, press **Begin**, and leave it running.
 
@@ -39,7 +39,7 @@ Saving a post does not give you the right to publish it. Copyright, privacy and 
 ## What you get
 
 ```
-InstaScrape Archive/
+InstaScrapedMedia/
   index.html               browse and search everything, offline
   posts.csv                one row per post, for a spreadsheet
   not-saved.csv            posts that could not be saved, and why (only if there are any)
@@ -64,16 +64,17 @@ The folder is a [BagIt](https://www.rfc-editor.org/rfc/rfc8493) package, the for
 Choose an existing archive in the window and press **Check the files**, or run:
 
 ```sh
-python3 -m instascrape verify "path/to/InstaScrape Archive"
+python3 -m instascrape verify "path/to/InstaScrapedMedia"
 ```
 
 This shows whether a file has changed since it was saved. It cannot prove what Instagram showed at the time. For evidence, also record the fingerprint of `manifest-sha256.txt` somewhere you cannot alter later, such as an email to a colleague.
 
 ## Privacy
 
-- You sign in on instagram.com, in a browser window you can inspect. InstaScrape never sees your password and never reads your session key.
+- You log in on instagram.com, in a browser window you can inspect. InstaScrape never sees your password and never reads your session key.
 - There is no server, account, analytics or update check. The browser talks to Instagram, and InstaScrape talks to the browser over a private pipe. It opens no network ports.
-- The browser uses its own profile, separate from your everyday browsing. **Sign out** clears it. Instagram may keep listing the device under its login activity until you remove it there.
+- The browser uses its own profile, separate from your everyday browsing.
+- **Log out** works at any time, also during a run and without a connection. It ends the run and removes the login from this computer at once, and the rest of the profile when the window closes. It does not touch saved posts. Instagram may keep listing the device under its login activity until you remove it there.
 - An archive does not name the account that made it, or say what that account liked or follows.
 
 **Before you share an archive**, know that it contains your collections' names and Instagram's internal numbers for them, and that a post from a private account shows that its maker could see that account. The `private_account` column in `posts.csv` marks those.

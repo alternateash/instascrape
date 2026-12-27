@@ -27,6 +27,7 @@ from . import __version__
 from .posts import now, public_url
 
 AGENT = "InstaScrape"
+FOLDER = "InstaScrapedMedia"  # unless the person chooses another
 BAGIT = "BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n"
 INCOMING = ".incoming"  # unfinished downloads; never part of the archive
 JUNK = {".DS_Store", "Thumbs.db", "desktop.ini"}
@@ -109,7 +110,7 @@ def resolve_folder(chosen: str) -> Path:
     if is_archive(path) or not path.exists():
         return path
     if any(p.name not in JUNK for p in path.iterdir()):
-        return path / "InstaScrape Archive"
+        return path / FOLDER
     return path
 
 

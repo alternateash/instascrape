@@ -213,13 +213,14 @@ class Instagram:
             raise NeedsAttention("Instagram wants you to confirm something.")
         return bool(self.signed_in_on(self.page))
 
-    def sign_out(self) -> None:
-        page = self.page
-        for origin in ("https://www.instagram.com", "https://instagram.com"):
-            page.call("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
-        page.call("Network.clearBrowserCookies")
-        page.call("Network.clearBrowserCache")
+    def sign_out(self, window: Page) -> None:
+        """Forget the login. Asks nothing of Instagram, so it always works."""
+        window.call("Network.clearBrowserCookies")
         self.drop_page()
+        for origin in ("https://www.instagram.com", "https://instagram.com"):
+            window.call("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
+        window.call("Network.clearBrowserCache")
+        window.call("Network.clearBrowserCookies")  # a page may have written some while closing
 
     # ---- saved posts
 

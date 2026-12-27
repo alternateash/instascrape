@@ -11,6 +11,8 @@ import webbrowser
 from pathlib import Path
 from typing import Optional
 
+from .archive import FOLDER
+
 MAC, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 
 
@@ -26,7 +28,7 @@ def app_folder() -> Path:
 
 def default_archive() -> Path:
     # Not Documents or Desktop: many computers copy those to a cloud service.
-    return Path.home() / "InstaScrape Archive"
+    return Path.home() / FOLDER
 
 
 def load_settings(folder: Path) -> dict:

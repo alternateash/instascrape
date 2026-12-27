@@ -20,10 +20,11 @@
   [hidden] { display: none !important; }
   html, body { height: 100%; margin: 0; }
   body {
+    display: flex; flex-direction: column;
     background: var(--bg); color: var(--ink); accent-color: var(--ink);
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  section { height: 100%; display: flex; flex-direction: column; }
+  section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .middle { margin: auto; padding: 32px 40px; width: 100%; max-width: 520px; }
   h1 { font-size: 23px; line-height: 1.25; font-weight: 650; letter-spacing: -.012em; margin: 0 0 10px; text-wrap: balance; }
   p { margin: 0 0 14px; }
@@ -39,8 +40,10 @@
   :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0; }
 
+  header { display: flex; justify-content: flex-end; padding: 14px 24px 0; }
+  header button { padding: 4px 12px; font-size: 13px; }
+
   /* choosing */
-  header { display: flex; justify-content: flex-end; gap: 12px; padding: 14px 24px 0; }
   .scroll { flex: 1; overflow-y: auto; padding: 8px 24px 20px; }
   .rows { list-style: none; margin: 14px 0 0; padding: 0; }
   .rows label { display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-radius: 7px; cursor: pointer; }
@@ -78,14 +81,17 @@
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 
+<header id="top" hidden><button data-do="log_out" title="Ends a run, and removes the login from this computer. Saved posts stay.">Log out</button></header>
+
 <section id="loading"><div class="middle"><p class="soft" role="status">Opening your saved posts…</p></div></section>
 
 <section id="welcome" hidden>
   <div class="middle">
     <h1>Keep your own copy of what you saved on Instagram</h1>
     <p>InstaScrape copies the posts and reels in your collections to a folder on this computer, with their captions, authors and dates.</p>
-    <div class="actions"><button class="main" data-do="sign_in">Sign in to Instagram</button></div>
-    <p class="soft">You sign in on Instagram’s own page. InstaScrape never sees your password, and what you save stays on this computer.</p>
+    <div class="actions"><button class="main" data-do="sign_in">Log in to Instagram</button></div>
+    <p id="logged-out" role="status" hidden>You are logged out on this computer. The posts you saved are still in their folder.</p>
+    <p class="soft">You log in on Instagram’s own page. InstaScrape never sees your password, and what you save stays on this computer.</p>
     <p class="soft">Instagram’s terms do not allow automated collection. InstaScrape works slowly and stops at the first warning, but Instagram could still restrict your account.</p>
   </div>
 </section>
@@ -99,7 +105,6 @@
 </section>
 
 <section id="choose" hidden>
-  <header class="soft"><span>Signed in</span><button class="link" data-do="sign_out">Sign out</button></header>
   <div class="scroll">
     <h1>What do you want to save?</h1>
     <ul class="rows all"><li><label><input type="checkbox" id="everything"><span>Everything<small>All collections, and posts that are not in one</small></span></label></li></ul>
@@ -155,7 +160,7 @@
   <div class="middle">
     <h1 id="problem-title"></h1>
     <p id="problem-text"></p>
-    <div class="actions"><button class="main" data-do="retry">Try again</button><button data-do="sign_in" id="problem-sign-in">Sign in again</button><button data-do="confirm" id="problem-confirm">Open Instagram</button></div>
+    <div class="actions"><button class="main" data-do="retry">Try again</button><button data-do="sign_in" id="problem-sign-in">Log in again</button><button data-do="confirm" id="problem-confirm">Open Instagram</button></div>
     <details id="problem-technical"><summary>Technical details</summary><p class="soft" id="problem-detail" style="margin-top:8px"></p></details>
   </div>
 </section>
@@ -170,7 +175,7 @@ let state = {screen: 'loading', collections: []}, listed = '';
 
 const WHY = {
   slow_down: ['Instagram asked to slow down', 'Wait a few hours, or better a day, before you continue.'],
-  signed_out: ['Instagram asked you to sign in again', 'Sign in to continue.'],
+  signed_out: ['Instagram asked you to log in again', 'Log in to continue.'],
   attention: ['Instagram wants you to confirm something', 'Open Instagram, follow its steps, then continue.'],
   changed: ['Instagram changed something', 'This version of InstaScrape does not understand Instagram’s answer. Check whether there is a newer version.'],
   offline: ['Instagram could not be reached', 'Check your internet connection, then try again.'],
@@ -269,7 +274,7 @@ function showDone(p) {
   $('done-title').textContent = title;
   $('done-text').textContent = text;
   $('browse').hidden = !state.folder?.posts;
-  $('again').textContent = p.ended === 'signed_out' ? 'Sign in again' : p.ended === 'attention' ? 'Open Instagram'
+  $('again').textContent = p.ended === 'signed_out' ? 'Log in again' : p.ended === 'attention' ? 'Open Instagram'
     : p.ended === 'finished' ? 'Save more' : 'Continue';
   $('missed').hidden = !p.missed.length;
   $('missed-title').textContent = `${posts(p.missed.length)} could not be saved`;
@@ -293,13 +298,15 @@ window.show = next => {
   const was = state.screen;
   state = next;
   for (const s of document.querySelectorAll('section')) s.hidden = s.id !== state.screen;
+  $('top').hidden = !['choose', 'running', 'done', 'problem'].includes(state.screen);
+  $('logged-out').hidden = !state.logged_out;
   if (state.screen === 'choose') {
     listCollections(); showFolder(); updateChoice();
     $('unlisted').hidden = !state.unlisted;
     $('unlisted-detail').textContent = `${state.unlisted} (InstaScrape ${state.version})`;
   }
   if (state.screen === 'signing_in')
-    $('sign-title').textContent = state.confirming ? 'Follow the steps in the Instagram window' : 'Sign in using the Instagram window';
+    $('sign-title').textContent = state.confirming ? 'Follow the steps in the Instagram window' : 'Log in using the Instagram window';
   if (state.screen === 'running') showRun(state.progress);
   if (state.screen === 'done') showDone(state.progress);
   if (state.screen === 'problem') {

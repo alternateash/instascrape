@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import threading
 import time
 import traceback
@@ -32,8 +33,12 @@ class App:
         self.quit = threading.Event()
         self._busy = threading.Lock()
         self._push_lock = threading.Lock()
+        self._leaving = threading.Lock()  # held while logging out
+        if self.settings.get("forget"):
+            self._forget()
         self.state = {"screen": "loading", "version": __version__,
-                      "collections": [], "unlisted": "", "error": "", "progress": None, "checked": None}
+                      "collections": [], "unlisted": "", "error": "", "progress": None, "checked": None,
+                      "logged_out": False}
         self._set_folder(self.settings.get("folder") or str(system.default_archive()), push=False)
 
         self.browser = Browser(folder / "browser", WINDOW.as_uri(), extra_args=browser_args)
@@ -49,6 +54,8 @@ class App:
 
     def push(self, **changes) -> None:
         with self._push_lock:
+            if self._leaving.locked() and changes.get("screen") != "welcome":
+                changes.pop("screen", None)  # whatever just ended has no say any more
             self.state.update(changes)
             script = f"window.show && window.show({json.dumps(self.state)})"
         try:
@@ -98,6 +105,8 @@ class App:
         if self._busy.acquire(timeout=20):
             self._busy.release()
         self.browser.close()
+        if self.settings.get("forget"):
+            self._forget()
 
     # ---- signing in
 
@@ -123,7 +132,7 @@ class App:
 
     def _sign_in(self, start: str = SIGN_IN) -> None:
         """Show Instagram in its own window until an account is signed in there."""
-        self.push(screen="signing_in", error="", confirming=start == HOME)
+        self.push(screen="signing_in", error="", confirming=start == HOME, logged_out=False)
         self.instagram.drop_page()
         page = self.sign_in_page = self.browser.open_page(start, visible=True)
         try:
@@ -141,6 +150,7 @@ class App:
             page.close()
             self.sign_in_page = None
         self.window.show()
+        self._remember(forget=False)
         # The Saved page is opened once, after a moment. If Instagram refuses,
         # the person is told; it is never repeated by itself.
         self.push(screen="loading")
@@ -156,11 +166,33 @@ class App:
         if self.sign_in_page:
             self.sign_in_page.show()
 
-    def do_sign_out(self) -> None:
-        def job():
-            self.instagram.sign_out()
-            self.push(screen="welcome", collections=[])
-        self._work(job)
+    def do_log_out(self) -> None:
+        """For a hurry: it ends whatever is going on, and needs no connection."""
+        if self._leaving.acquire(blocking=False):
+            threading.Thread(target=self._log_out, daemon=True).start()
+
+    def _log_out(self) -> None:
+        try:
+            self._remember(forget=True)
+            if self.runner:
+                self.runner.stop()
+            self.instagram.sign_out(self.window)
+            if self._busy.acquire(timeout=30):  # the run completes its archive
+                self._busy.release()
+            self.push(screen="welcome", collections=[], unlisted="", progress=None, error="", logged_out=True)
+            self.window.call("Page.reload")  # leaves no names behind in the window
+        except (CDPError, BrowserGone):
+            pass  # closed meanwhile: the profile is deleted next
+        finally:
+            self._leaving.release()
+
+    def _remember(self, **settings) -> None:
+        self.settings = {k: v for k, v in {**self.settings, **settings}.items() if v}
+        system.save_settings(self.folder, self.settings)
+
+    def _forget(self) -> None:
+        """Delete the browser profile, which knows whose account was used."""
+        shutil.rmtree(self.folder / "browser", ignore_errors=True)
 
     def do_retry(self) -> None:
         self._work(self._begin)
@@ -213,8 +245,7 @@ class App:
 
     def _run(self, choice: Choice) -> None:
         folder = resolve_folder(self.state["folder"]["path"])
-        self.settings["folder"] = str(folder)
-        system.save_settings(self.folder, self.settings)
+        self._remember(folder=str(folder))
         self.runner = Runner(self.instagram, folder, choice, self._progress, self.pace)
         self.push(screen="running", progress=asdict(self.runner.progress), stopping=False)
         try:
