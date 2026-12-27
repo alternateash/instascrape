@@ -17,7 +17,7 @@ from instascrape.browser import Page
 from instascrape.instagram import Instagram
 from instascrape.runner import Pace
 from tests import fake_instagram
-from tests.fake_instagram import ACCOUNT, FakeInstagram, album, image, post, reel, video
+from tests.fake_instagram import ACCOUNT, FakeInstagram, album, image, numbered, post, reel, video
 
 FAST = dict(between_posts=0, between_pages=0, rest=0, reconnect=0.05, reconnect_tries=3)
 
@@ -114,6 +114,33 @@ class AppTest(unittest.TestCase):
 
     def codes(self):
         return sorted({json.loads(p.read_text("utf-8"))["shortcode"] for p in self.out.glob("data/*/*.json")})
+
+    def paper(self, **more):
+        """An account with a pinned old post, and a reel that is not among its posts."""
+        def made(kind, code, day, **m):
+            return numbered(kind(code, day, user="paper", **m))
+        reels = [made(reel, "R_grid_new", "2025-06-05"), made(reel, "R_only_tab", "2025-05-01"),
+                 made(reel, "R_grid_old", "2024-03-01")]
+        posts = [made(post, "P_pinned", "2023-01-01", timeline_pinned_user_ids=["77"]), reels[0],
+                 made(post, "P_june", "2025-06-01"), made(post, "P_april", "2025-04-01"),
+                 made(post, "P_album", "2024-12-31", media_type=8, carousel_media=[
+                     {**image("pa1"), "media_type": 1}, video("pa2")]), reels[2], made(post, "P_first", "2022-01-01")]
+        for p in posts:  # the list does not repeat that an account is private
+            p["user"] = {"pk": "77", "username": "paper"}
+        self.ig.accounts["paper"] = {"posts": posts, "reels": reels, **more}
+
+    def look_up(self, name="@paper", kind="both", end="range"):
+        self.click("input[name=from][value=account]")
+        self.click(f"input[name=kind][value={kind}]")
+        self.set("name", name)
+        self.click("#next")
+        self.until("loading", 2)
+        self.until(end, 40)
+
+    def save_account(self, end="done", **given):
+        self.look_up(**given)
+        self.click("#a-begin")
+        self.until(end, 40)
 
     # ---- the tests
 
@@ -306,6 +333,42 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.text("done-title"), "Saved 4 posts")
         self.assertIn("did not open this collection", self.js("document.getElementById('missed-list').textContent"))
 
+    def home_page(self, answer):
+        """Let `answer` deal with requests for the front page."""
+        real, asked = self.ig.handle, []
+
+        def handle(h):
+            if h.path == "/" and h.command == "GET":
+                asked.append(h.path)
+                if answer(h, len(asked)):
+                    return
+            real(h)
+        self.ig.handle = handle
+        return asked
+
+    def test_a_connection_that_fails_for_a_moment_at_the_start(self):
+        def answer(h, number):
+            if self.dropping:
+                h.close_connection = True
+                h.connection.shutdown(2)
+                return True
+        self.dropping = True
+        asked = self.home_page(answer)
+        self.start()
+        while not asked:
+            time.sleep(0.05)
+        time.sleep(1)
+        self.dropping = False
+        self.until("welcome")
+
+    def test_a_refusal_at_the_start_is_not_repeated(self):
+        asked = self.home_page(lambda h, number: self.ig.send(h, 429, b"", "text/html") or True)
+        self.start()
+        self.until("problem")
+        self.assertEqual(self.text("problem-title"), "Instagram asked to slow down")
+        time.sleep(3)
+        self.assertEqual(len(asked), 1)
+
     def test_confirmation_request_at_start(self):
         self.ready()
         self.app.quit.set()
@@ -430,6 +493,197 @@ class AppTest(unittest.TestCase):
         self.until("done")
         self.assertEqual(self.text("done-title"), "Stopped")
         self.assertEqual(archive.verify(self.out)["missing"], [])
+
+    # ---- accounts
+
+    def test_an_account_from_its_name_to_its_archive(self):
+        self.paper(private=True, following=True)
+        self.ready()
+        self.look_up("https://www.instagram.com/Paper/?igsh=abc")
+        self.assertEqual(self.text("range-title"), "Which posts and reels of @paper?")
+        self.assertEqual(self.text("range-who"), "The paper · 7 posts in total · Private: shared only with approved followers")
+        # The range has to be seen before anything starts. It begins as "1 to last".
+        self.assertEqual(self.js("[document.getElementById('a-first').value, document.getElementById('a-last').value,"
+                                 "document.getElementById('a-last').placeholder, document.querySelector('[name=way]:checked').value]"),
+                         ["1", "", "last", "position"])
+        self.assertEqual(self.ig.requests("/v/"), [])
+        self.click("#a-begin")
+        self.until("done")
+        self.assertEqual(self.text("done-title"), "Saved 8 posts")
+        self.assertEqual([p.name for p in (self.out / "data").iterdir()], ["@paper"])
+        records = sorted((json.loads(p.read_text("utf-8")) for p in self.out.glob("data/*/*.json")),
+                         key=lambda r: r["collection"]["position"])
+        self.assertEqual([r["shortcode"] for r in records],  # newest first, and the pinned one in its place
+                         ["R_grid_new", "P_june", "R_only_tab", "P_april", "P_album", "R_grid_old", "P_pinned", "P_first"])
+        self.assertEqual(records[2]["collection"], {"id": "account:77", "name": "@paper", "position": 3})
+        self.assertEqual({(r["author"]["username"], r["author"]["private_account"]) for r in records}, {("paper", True)})
+        self.assertEqual([f["role"] for f in records[2]["files"]], ["video", "cover"])
+        # Only the reel that is not among the posts had to be opened, and no retired address was used.
+        self.assertEqual([p for _, p, _ in self.ig.requests("/reel/")], ["/reel/R_only_tab/"])
+        self.assertEqual(self.ig.requests("/api/v1/"), [])
+        self.assertEqual(archive.verify(self.out)["extra"], [])
+        for path in self.out.rglob("*"):
+            if path.is_file():
+                for secret in (b"SECRET", ACCOUNT.encode(), b"sig=x"):
+                    self.assertNotIn(secret, path.read_bytes(), path.name)
+
+    def test_posts_or_reels_of_an_account(self):
+        self.paper()
+        self.ready()
+        self.save_account(kind="posts")
+        self.assertEqual(self.codes(), ["P_album", "P_april", "P_first", "P_june", "P_pinned"])
+        self.assertEqual(self.ig.requests("/paper/reels/"), [])
+        self.click("#again")
+        self.until("choose")
+        self.save_account(kind="reels")
+        self.assertEqual(self.text("done-title"), "Saved 3 posts")
+        self.assertEqual([c for c in self.codes() if c[0] == "R"], ["R_grid_new", "R_grid_old", "R_only_tab"])
+
+    def test_the_newest_posts_of_an_account(self):
+        self.paper()
+        self.ready()
+        self.look_up()
+        self.set("a-last", "3")
+        self.assertIn("Up to 3 posts", self.text("range-note"))
+        self.click("#a-begin")
+        self.until("done")
+        self.assertEqual(self.codes(), ["P_june", "R_grid_new", "R_only_tab"])
+
+    def test_an_account_by_date_does_not_read_the_whole_list(self):
+        self.paper()
+        old = [numbered(post(f"OLD_{i:03}", f"2021-{12 - i // 28:02}-{28 - i % 28:02}", user="paper")) for i in range(150)]
+        self.ig.accounts["paper"]["posts"] += old
+        self.ready()
+        self.look_up()
+        self.click("input[name=way][value=date]")
+        self.assertTrue(self.js("document.getElementById('a-begin').disabled"))
+        self.set("a-since", "2025-04-01")
+        self.set("a-until", "2025-05-31")
+        self.click("#a-begin")
+        self.until("done")
+        self.assertEqual(self.codes(), ["P_april", "R_only_tab"])
+        self.assertLess(self.ig.feed_answers, 20)  # of more than fifty
+        self.assertEqual(self.app.state["progress"]["missed"], [])
+
+    def test_only_new_posts(self):
+        self.paper()
+        mine = self.ig.accounts["paper"]["posts"]
+        self.ig.collections[1][2].append(mine[2])
+        self.ready()
+        # The same post in two collections is kept twice, unless doubles are not wanted.
+        self.js("document.getElementById('limits').open = true")
+        self.click("#new-only")
+        self.assertIn("no doubles", self.text("limits").splitlines()[0])
+        self.js("document.querySelectorAll('#collections input').forEach(b => b.click())")
+        self.click("#begin")
+        self.until("done")
+        self.assertEqual(len(list(self.out.glob("data/*/*PHOTO_1.json"))), 1)
+        self.assertEqual(self.text("done-title"), "Saved 6 posts")
+        # A post of the account is in a collection already. By default it is not saved again.
+        self.click("#again")
+        self.until("choose")
+        self.save_account()
+        self.assertEqual(self.text("done-title"), "Saved 7 posts")
+        self.assertEqual(len(list(self.out.glob("data/*/*P_june.json"))), 1)
+        self.assertIn("1 post was already in the archive", self.text("done-text"))
+        # Later there is one more. Nothing else is loaded, not even the reel's own page.
+        mine.insert(1, numbered(post("P_july", "2025-07-01", user="paper")))
+        self.ig.log.clear()
+        self.click("#again")
+        self.until("choose")
+        self.save_account()
+        self.assertEqual(self.text("done-title"), "Saved 1 post")
+        self.assertEqual((len(self.ig.requests("/v/")), self.ig.requests("/reel/")), (1, []))
+        # Without the option, the account's own folder is complete.
+        self.click("#again")
+        self.until("choose")
+        self.look_up()
+        self.click("#a-new-only")
+        self.click("#a-begin")
+        self.until("done")
+        self.assertEqual(len(list(self.out.glob("data/*/*P_june.json"))), 2)
+        self.assertEqual(archive.verify(self.out)["missing"], [])
+
+    def test_accounts_that_are_not_shown(self):
+        self.paper(private=True)
+        self.ready()
+        self.click("input[name=from][value=account]")
+        self.set("name", "https://example.com/paper")
+        self.click("#next")
+        time.sleep(0.3)
+        self.assertIn("Enter the name", self.text("name-error"))
+        self.look_up(end="choose")
+        self.assertEqual(self.text("name-error"), "@paper is private, and your account does not follow it.")
+        self.look_up("nobody.here", end="choose")
+        self.assertIn("does not show an account named @nobody.here", self.text("name-error"))
+        self.assertEqual(self.js("document.getElementById('name').value"), "nobody.here")
+        self.assertFalse(self.out.exists())
+
+    def test_an_account_where_hidden_pages_are_not_drawn(self):
+        self.paper()
+        with unittest.mock.patch.object(Page, "draw", return_value=False):
+            self.ready()
+            self.save_account()
+        self.assertEqual(self.text("done-title"), "Saved 8 posts")
+
+    def test_an_account_page_that_starts_with_its_posts(self):
+        self.paper()
+        self.ig.first_by_itself = False
+        self.ready()
+        self.save_account()
+        self.assertEqual(self.text("done-title"), "Saved 8 posts")
+
+    def test_a_missing_reels_tab_is_mentioned(self):
+        self.paper()
+        self.ig.reels_tab = False
+        self.ready()
+        self.save_account()
+        self.assertEqual(self.text("done-title"), "Saved 7 posts")
+        self.assertIn("did not show this account's Reels tab", self.js("document.getElementById('missed-list').textContent"))
+        self.assertIn("Reels tab", (self.out / "not-saved.csv").read_text("utf-8-sig"))
+
+    def test_a_warning_while_reading_an_account(self):
+        self.paper()
+        self.ready()
+        self.look_up()
+        self.ig.fail_feed_after = (self.ig.feed_answers + 2, 200, {"errors": [{"message": "Rate limit exceeded"}]})
+        self.click("#a-begin")
+        self.until("done", 40)
+        self.assertEqual(self.text("done-title"), "Instagram asked to slow down")
+        asked = self.ig.feed_answers
+        time.sleep(1)
+        self.assertEqual(self.ig.feed_answers, asked)
+        self.assertNotIn("paper", self.text("technical-text"))
+
+    def test_a_list_that_repeats_is_not_called_complete(self):
+        self.paper()
+        self.ready()
+        self.look_up(kind="posts")
+        self.ig.after_ignored = True
+        self.click("#a-begin")
+        self.until("done")
+        self.assertEqual(self.text("done-title"), "Instagram changed something")
+
+    def test_the_range_step_can_be_left_and_checks_itself(self):
+        self.paper()
+        self.ready()
+        self.look_up()
+        self.set("a-first", "9")
+        self.set("a-last", "3")
+        self.assertTrue(self.js("document.getElementById('a-begin').disabled"))
+        self.click("[data-do=back]")
+        self.until("choose")
+        self.assertEqual(self.js("document.getElementById('name').value"), "@paper")
+
+    def test_logging_out_while_an_account_is_read(self):
+        self.paper()
+        self.ready()
+        self.app.pace.between_pages = 30
+        self.save_account(end="running")
+        self.click("[data-do=log_out]")
+        self.until("welcome", 8)
+        self.assertEqual(self.cookies(), [])
+        self.assertNotIn("paper", self.js("document.body.textContent"))
 
     def test_closing_the_sign_in_window_goes_back(self):
         self.start()

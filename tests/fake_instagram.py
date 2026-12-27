@@ -7,9 +7,11 @@ the app runs exactly as it ships, with the real addresses.
 from __future__ import annotations
 
 import json
+import secrets
 import ssl
 import subprocess
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -42,6 +44,49 @@ function more() {
 }
 setTimeout(more, 300);
 </script>"""
+
+
+# The page of an account. It asks for its posts itself, with codes that change
+# all the time, and for the next ones when the end of the list is drawn.
+PROFILE = """<title>%(name)s</title><script type="application/json">%(user)s</script><main></main><script>
+const tab = %(tab)s, docs = %(docs)s, main = document.querySelector('main');
+let after = null, more = true;
+function ask(paging) {
+  const name = `PolarisProfile${tab}TabContentQuery` + (paging ? '_connection' : '');
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/graphql');
+  x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+  x.setRequestHeader('X-FB-Friendly-Name', name);
+  x.setRequestHeader('X-CSRFToken', 'tok');
+  x.onload = () => {
+    const list = Object.values(JSON.parse(x.responseText).data).map(v => v.edges ? v : Object.values(v).find(w => w.edges))[0];
+    after = list.page_info.end_cursor; more = list.page_info.has_next_page;
+    for (const e of list.edges) { const p = document.createElement('p'); p.style.height = '700px'; main.append(p); }
+    wait();
+  };
+  x.send(new URLSearchParams({fb_dtsg: 'dt', fb_api_req_friendly_name: name, doc_id: docs[paging ? 1 : 0],
+    variables: JSON.stringify({username: '%(name)s', first: 12, ...(paging ? {after, before: null} : {})})}));
+}
+function wait() {
+  const end = document.createElement('p');
+  end.style.height = '1px'; main.append(end);
+  if (more) new IntersectionObserver((seen, o) => { if (seen[0].isIntersecting) { o.disconnect(); ask(true); } }).observe(end);
+}
+if (%(first)s) setTimeout(ask, 200);
+else { after = '%(start)s'; main.style.paddingTop = '3000px'; wait(); }
+</script>"""
+
+
+def numbered(p):
+    """A post with a number that says when it was made, as real ones do."""
+    pk = (p["taken_at"] * 1000 - 1314220021721 - 780000) << 23
+    return {**p, "pk": str(pk), "id": f"{pk}_77"}
+
+
+def brief(p):
+    """What the Reels tab says about a reel."""
+    keep = ("pk", "id", "code", "media_type", "product_type", "play_count", "image_versions2", "clips_tab_pinned_user_ids")
+    return {**{k: v for k, v in p.items() if k in keep}, "user": {"pk": "77"}}
 
 
 def image(name, w=1080, h=1350):
@@ -89,6 +134,11 @@ class FakeInstagram:
         self.media_open = True         # whether pages may read the files
         self.saved_page = None         # (status, body) instead of the Saved page
         self.home = VIEWER
+        self.accounts = {}             # name -> {"posts", "reels", "private", "following"}
+        self.first_by_itself = True    # whether an account's page asks for its first posts
+        self.reels_tab = True          # whether accounts have one
+        self.docs = {}                 # code of a request -> (name, whether it can continue)
+        self.after_ignored = False     # Instagram answers with the same part again
         self.challenge = False         # Instagram wants something confirmed
         self.log = []                  # (host, path, headers)
         self.feed_answers = 0
@@ -143,6 +193,7 @@ class FakeInstagram:
     def handle(self, h):
         host = h.headers.get("Host", "").split(":")[0]
         url = urlparse(h.path)
+        form = h.rfile.read(int(h.headers.get("Content-Length") or 0)) if h.command == "POST" else b""
         with self.lock:
             self.log.append((host, h.path, dict(h.headers)))
         if host == "scontent.cdninstagram.com":
@@ -173,6 +224,15 @@ class FakeInstagram:
             if not signed_in:
                 return self.json(h, 401, {"message": "login_required", "status": "fail"})
             return self.api(h, url.path[8:], {k: v[0] for k, v in parse_qs(url.query).items()})
+        if url.path == "/api/graphql":
+            return self.graphql(h, dict(urllib.parse.parse_qsl(form.decode())))
+        name, _, rest = url.path.strip("/").partition("/")
+        if signed_in and name == "reel":
+            known = {p["code"]: p for a in self.accounts.values() for p in a.get("reels", ())}
+            page = json.dumps({"require": [[{"items": [known[rest]]}]]}) if rest in known else "{}"
+            return self.send(h, 200, f'<title>Reel</title><script type="application/json">{page}</script>'.encode(), "text/html")
+        if signed_in and name in self.accounts and rest in ("", "reels"):
+            return self.profile(h, name, "Reels" if rest else "Posts")
         if url.path.endswith("/saved/"):
             if self.saved_page:
                 return self.send(h, self.saved_page[0], self.saved_page[1], "text/html")
@@ -200,6 +260,37 @@ class FakeInstagram:
         more = start + PAGE_SIZE < len(posts)
         self.json(h, 200, {"items": [{"media": p} for p in posts[start:start + PAGE_SIZE]],
                            "more_available": more, **({"next_max_id": str(start + PAGE_SIZE)} if more else {})})
+
+    def profile(self, h, name, tab):
+        a, docs = self.accounts[name], [secrets.token_hex(6), secrets.token_hex(6)]
+        self.docs.update({docs[0]: (tab, False), docs[1]: (tab, True)})
+        user = {"username": name, "pk": "77", "full_name": "The " + name, "is_private": a.get("private", False),
+                "media_count": len(a["posts"]), "friendship_status": {"following": a.get("following", False)}}
+        if tab == "Reels" and not self.reels_tab:
+            page = '<script type="application/json">%s</script>' % json.dumps({"data": {"user": user}})
+            return self.send(h, 200, page.encode(), "text/html")
+        self.send(h, 200, (PROFILE % {
+            "name": name, "user": json.dumps({"data": {"user": user}}), "tab": json.dumps(tab), "docs": json.dumps(docs),
+            "first": json.dumps(self.first_by_itself), "start": str(PAGE_SIZE)}).encode(), "text/html")
+
+    def graphql(self, h, form):
+        self.feed_answers += 1
+        if self.fail_feed_after and self.feed_answers > self.fail_feed_after[0]:
+            return self.json(h, *self.fail_feed_after[1:])
+        tab, can_continue = self.docs.get(form.get("doc_id"), ("", False))
+        asked = f"PolarisProfile{tab}TabContentQuery" + ("_connection" if can_continue else "")
+        if not tab or form.get("fb_dtsg") != "dt" or form["fb_api_req_friendly_name"] != asked \
+                or h.headers.get("X-FB-Friendly-Name") != asked or h.headers.get("X-CSRFToken") != "tok":
+            return self.json(h, 200, {"errors": [{"message": "not a request of this page"}]})
+        variables = json.loads(form["variables"])
+        a = self.accounts[variables["username"]]
+        posts = a[tab.lower()] if a.get("following", False) or not a.get("private") else []
+        start = 0 if self.after_ignored else int(variables.get("after") or 0) if can_continue else 0
+        more = start + PAGE_SIZE < len(posts)
+        nodes = [{"node": {"media": brief(p)} if tab == "Reels" else p} for p in posts[start:start + PAGE_SIZE]]
+        found = {"edges": nodes, "page_info": {"has_next_page": more, "end_cursor": str(start + PAGE_SIZE) if more else None}}
+        self.json(h, 200, {"data": {"fetch__XDTUserDict": {"xdt_api__v1__clips__user__connection_v2": found, "id": "77"}}
+                                    if tab == "Reels" else {"xdt_api__v1__feed__user_timeline_graphql_connection": found}})
 
     def media(self, h, path):
         # Like the real servers, these let a page of Instagram read their files,

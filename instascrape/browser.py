@@ -364,6 +364,7 @@ class Page:
         self.browser = browser
         self.target = target
         self._loads: Optional[Dict[str, dict]] = None  # what became of the current download
+        self.heard: Optional[List[dict]] = None  # see listen()
         self.session = browser.call(
             "Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
         self.call("Page.enable")
@@ -416,6 +417,28 @@ class Page:
             return True
         except CDPError:
             return False
+
+    def listen(self, part: str) -> None:
+        """Collect in `heard` what this page asks for itself, and the answers."""
+        if self.heard is not None:
+            return
+        self.heard = []
+        asked: Dict[str, dict] = {}
+
+        def on(method: str, params: dict, session: Optional[str]) -> None:
+            if session != self.session:
+                return
+            if method == "Network.requestWillBeSent" and part in params["request"]["url"]:
+                asked[params["requestId"]] = params["request"]
+            elif method == "Network.responseReceived" and params["requestId"] in asked:
+                asked[params["requestId"]]["status"] = params["response"]["status"]
+            elif method == "Network.loadingFinished" and params["requestId"] in asked:
+                sent = asked.pop(params["requestId"])
+                body = self.call("Network.getResponseBody", {"requestId": params["requestId"]}, timeout=20)
+                text = base64.b64decode(body["body"]).decode("utf-8", "replace") if body["base64Encoded"] else body["body"]
+                self.heard.append({"sent": sent, "status": sent.get("status", 0), "url": sent["url"], "text": text})
+        self.browser.on_event(on)
+        self.call("Network.enable")
 
     def show(self) -> None:
         self.browser.call("Target.activateTarget", {"targetId": self.target})

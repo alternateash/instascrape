@@ -7,11 +7,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from instascrape import archive, instagram, posts
+from instascrape import account, archive, instagram, posts
 from instascrape.archive import Archive
 from instascrape.browser import _is_snap
-from instascrape.runner import Choice
-from tests.fake_instagram import JPEG, MP4, image, post, reel, video
+from instascrape.runner import Choice, Pace, Runner
+from tests.fake_instagram import JPEG, MP4, brief, image, numbered, post, reel, video
 
 
 class Classify(unittest.TestCase):
@@ -83,6 +83,76 @@ class Choosing(unittest.TestCase):
         self.assertEqual([c.by_date(d) for d in ("2024-12-31T23:59:59Z", "2025-01-01T00:00:00Z",
                                                  "2025-01-31T23:59:59Z", "2025-02-01T00:00:00Z")],
                          [False, True, True, False])
+
+
+class Accounts(unittest.TestCase):
+    def test_names_and_links(self):
+        for text, want in [("@Paper.One", "paper.one"), (" paper_1 ", "paper_1"),
+                           ("https://www.instagram.com/paper/reels/?hl=en", "paper"), ("instagram.com/paper", "paper"),
+                           ("https://www.instagram.com/p/DhTF1cXBg-z/", None), ("https://instagram.com.evil.org/x", None),
+                           ("two words", None), ("", None), ("@", None), ("../accounts", None)]:
+            self.assertEqual(account.read_name(text), want, text)
+
+    def test_a_number_says_when_a_post_was_made(self):
+        # A real reel, published at 17:00:32 that day.
+        self.assertEqual(posts.utc(account.made_at({"code": "DhTF1cXBg-z"})), "2026-12-23T16:47:15Z")
+        self.assertEqual(account.made_at({"code": "DhTF1cXBg-z", "taken_at": 5}), 5)
+        self.assertEqual(account.made_at({"code": "DhTF1cXBg-z" + "x" * 28}), account.made_at({"code": "DhTF1cXBg-z"}))
+
+    def test_one_list_newest_first(self):
+        a, b, c, d = (numbered(post(x * 5, day)) for x, day in
+                      [("A", "2025-04-01"), ("B", "2025-03-01"), ("C", "2025-02-01"), ("D", "2025-01-01")])
+        pinned = {**c, "timeline_pinned_user_ids": ["77"]}
+        self.assertEqual([p["code"][0] for p in account.newest_first([pinned, a, d], [brief(b), brief(c)])], list("ABCD"))
+        self.assertEqual([p["code"][0] for p in account.newest_first([{**d, "timeline_pinned_user_ids": ["77"]}, a])], list("AD"))
+
+    def test_a_request_is_repeated_as_it_was(self):
+        sent = {"url": "https://www.instagram.com/api/graphql", "headers": {"X-A": "1", "Content-Type": "f", "Referer": "r"},
+                "postData": "doc_id=7&empty=&variables=" + '%7B%22after%22%3Anull%2C%22first%22%3A12%7D'}
+        again = account.Request(sent).for_part("next&")
+        self.assertEqual(again["headers"], {"X-A": "1", "Content-Type": "f"})
+        self.assertEqual(again["body"], "doc_id=7&empty=&variables=%7B%22after%22%3A%22next%26%22%2C%22first%22%3A12%7D")
+
+    def test_other_answers_are_not_taken_for_the_list(self):
+        other = {"data": {"fetch__XDTUserDict": {"suggested": {"edges": [{"node": {"username": "x"}}]}}}}
+        self.assertIsNone(account.read_part(other, account.REELS, "PolarisProfileSuggestedQuery"))
+        self.assertIsNone(account.read_part({"errors": []}, account.POSTS, "PolarisProfilePostsTabContentQuery"))
+        self.assertIsNone(account.read_part(None, account.POSTS, ""))
+
+    def test_reports_do_not_name_an_account(self):
+        for path, want in [("/paper/", "/someone/"), ("/paper/reels/", "/someone/reels/"), ("/reel/Dh1/", "/reel/x/"),
+                           ("/api/graphql", "/api/graphql"), ("/me/saved/", "/you/saved/")]:
+            self.assertEqual(instagram._anonymous(path), want)
+
+    def run_with(self, listed, full, **limits):
+        """A run over an account's posts, without a browser."""
+        root, opened = Path(tempfile.mkdtemp()), []
+        self.addCleanup(shutil.rmtree, root)
+
+        def download(url, path, stopped):
+            path.write_bytes(JPEG)
+            return {"bytes": len(JPEG), "sha256": archive.sha256(path)}
+        ig = mock.Mock(download=download, unread="", account_posts=lambda name, kind: ([p] for p in listed),
+                       details=lambda code: opened.append(code) or full[code])
+        choice = Choice([], account={"id": "77", "username": "paper"}, **limits)
+        Runner(ig, root, choice, lambda p: None, Pace(0, 0, 40, 0)).run()
+        return {code[0] for _, code in Archive(root).records}, "".join(c[0] for c in opened)
+
+    def test_scheduled_and_moved_posts_are_not_left_out(self):
+        def tab(letter, made, published):
+            p = {**reel(letter * 5, published), "video_versions": [{"url": "https://x.fbcdn.net/v"}]}
+            return brief({**p, "pk": numbered(reel("X" * 5, made))["pk"]}), p
+        # B was prepared weeks before it was published. E to H are too old, and G and H need no look.
+        reels = [tab(*x) for x in [("A", "2025-06-01", "2025-06-01"), ("B", "2025-03-20", "2025-05-03"),
+                                   ("D", "2025-04-01", "2025-04-01"), ("E", "2025-03-01", "2025-03-01"),
+                                   ("F", "2025-02-01", "2025-02-01"), ("G", "2025-01-01", "2025-01-01"),
+                                   ("H", "2024-01-01", "2024-01-01")]]
+        got = self.run_with([b for b, _ in reels], {p["code"]: p for _, p in reels}, since="2025-05-01")
+        self.assertEqual(got, ({"A", "B"}, "ABDEF"))
+        # A new post that its owner moved further down.
+        old = [numbered(post("Z%04d" % i, "2024-01-01")) for i in range(30)]
+        moved = numbered(post("MMMMM", "2025-06-01"))
+        self.assertEqual(self.run_with([*old, moved], {}, since="2025-05-01")[0], {"M"})
 
 
 class ArchiveTest(unittest.TestCase):

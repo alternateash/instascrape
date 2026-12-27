@@ -131,6 +131,7 @@ def read_post(raw: dict) -> dict:
     reel = raw.get("product_type") == "clips"
     children = raw.get("carousel_media") or [raw]
     location = _dict(raw.get("location"))
+    author = _dict(raw.get("user")) or _dict(raw.get("owner"))
     hidden = bool(raw.get("like_and_view_counts_disabled"))
     media = [f for n, item in enumerate(children, 1) for f in _media(item, n)]
     return {
@@ -138,9 +139,8 @@ def read_post(raw: dict) -> dict:
         "url": f"https://www.instagram.com/{'reel' if reel else 'p'}/{code}/",
         "kind": "reel" if reel else "post",
         "posted_at": posted,
-        "author": {**_person(raw.get("user")),
-                   "private_account": bool(_dict(raw.get("user")).get("is_private")),
-                   "verified": bool(_dict(raw.get("user")).get("is_verified"))},
+        "author": {**_person(author), "private_account": bool(author.get("is_private")),
+                   "verified": bool(author.get("is_verified"))},
         "coauthors": [_person(u) for u in raw.get("coauthor_producers") or []],
         "caption": str(_dict(raw.get("caption")).get("text") or ""),
         "caption_edited": bool(raw.get("caption_is_edited")),

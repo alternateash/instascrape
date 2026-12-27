@@ -170,6 +170,13 @@ class Archive:
         record, folder = found
         return all((self.data / folder / f["name"]).is_file() for f in record["files"])
 
+    def find(self, code: str, cid: Optional[str] = None) -> Optional[dict]:
+        """The record of a post that is saved here, in one collection or in any."""
+        if cid is not None:
+            return self.records[(cid, code)][0] if self.has(cid, code) else None
+        found = self._elsewhere(code)
+        return found[0] if found else None
+
     def _elsewhere(self, code: str) -> Optional[Tuple[dict, str]]:
         """The same post, already saved through another collection."""
         for (cid, c), found in self.records.items():

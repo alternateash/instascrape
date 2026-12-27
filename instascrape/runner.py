@@ -12,24 +12,31 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional, Set
+from typing import Callable, Iterable, List, Optional, Set
 
+from .account import is_brief, made_at
 from .archive import Archive, NotMedia
 from .browser import BrowserGone, FetchFailed, Stopped
 from .instagram import EVERYTHING, Changed, Instagram, InstagramStop, NotFound, Offline, SlowDown
-from .posts import Gone, Unreadable, read_post
+from .posts import Gone, Unreadable, read_post, utc
 
 UNSORTED = "Not in a collection"
 TOO_MANY_FAILURES = 8  # in a row: something is wrong, so stop asking
+# An account's posts come newest first, but people can move some of them. So the
+# rest is only left out after this many in a row from before the chosen dates.
+PAST_THE_DATES = 36
 
 
 @dataclass
 class Choice:
     collections: List[dict]        # [{id, name}]; ignored for everything
     everything: bool = False
+    account: Optional[dict] = None  # {id, username}, instead of collections
+    kind: str = "both"             # of an account: "posts", "reels" or "both"
+    only_new: bool = False         # leave out what is anywhere in the archive
     since: str = ""                # YYYY-MM-DD, inclusive, by the date posted (UTC)
     until: str = ""
-    first: int = 1                 # 1 is the most recently saved
+    first: int = 1                 # 1 is the most recently saved, or posted
     last: Optional[int] = None
 
     def by_date(self, posted_at: str) -> bool:
@@ -77,6 +84,7 @@ class Runner:
         self._last_request = 0.0
         self._fetched = 0          # posts downloaded since the last rest
         self._failures = 0         # in a row
+        self._older = 0            # posts in a row from before the chosen dates
         self._since_refresh = 0
         self._seen: Set[str] = set()
         self._saved: Set[str] = set()  # a post in two collections counts once
@@ -114,6 +122,7 @@ class Runner:
         p = self.progress
         self.ig.pause = lambda: self._leave_gap(self.pace.between_pages)
         self.ig.wait_for_connection = self._reconnect
+        self.ig.stopped = self._stop.is_set
         try:
             self.archive.open()
             self._run()
@@ -132,6 +141,7 @@ class Runner:
         finally:
             self.ig.pause = lambda: None
             self.ig.wait_for_connection = lambda attempt: False
+            self.ig.stopped = lambda: False
         try:
             self.archive.finish(p.missed)
         except OSError as e:
@@ -140,20 +150,29 @@ class Runner:
         return p
 
     def _run(self) -> None:
+        account = self.choice.account
+        if account:
+            # It is kept like a collection. The number stays when an account is renamed.
+            place = {"id": f"account:{account['id']}", "name": f"@{account['username']}"}
+            self._collection(place, self.ig.account_posts(account["username"], self.choice.kind))
+            if self.ig.unread:
+                self._miss(place, 0, None, self.ig.unread)
+            return
         chosen = [c for c in self.choice.collections if c["id"] != EVERYTHING]
         for c in chosen:
-            self._collection(c)
+            self._collection(c, self.ig.saved(c["id"]))
         if self.choice.everything:
             # Posts saved in a collection are listed under "everything" too.
-            self._collection({"id": EVERYTHING, "name": UNSORTED}, skip=frozenset(self._seen))
+            self._collection({"id": EVERYTHING, "name": UNSORTED}, self.ig.saved(EVERYTHING),
+                             skip=frozenset(self._seen))
 
-    def _collection(self, collection: dict, skip: frozenset = frozenset()) -> None:
+    def _collection(self, collection: dict, pages: Iterable[List[dict]], skip: frozenset = frozenset()) -> None:
         p, position = self.progress, 0
         p.collection, p.current = collection["name"], ""
         self._report(p)
         self._leave_gap(self.pace.between_pages)
         try:
-            for page in self.ig.saved(collection["id"]):
+            for page in pages:
                 for raw in page:
                     position += 1
                     code = raw.get("code")
@@ -169,25 +188,52 @@ class Runner:
                     self._report(p)
                     if self._stop.is_set():
                         raise Stopped
+                if self.choice.account and self._older >= PAST_THE_DATES:
+                    return
                 past_the_end = self.choice.last is not None and position >= self.choice.last
                 if past_the_end and not self.choice.everything:
                     return
-        except NotFound:
-            self._miss(collection, position, None, "Instagram did not open this collection (HTTP 404). "
+        except NotFound as e:
+            self._miss(collection, position, None, str(e) if self.choice.account else
+                       "Instagram did not open this collection (HTTP 404). "
                        "Choose Everything to save its posts without it.")
+
+    def _in_dates(self, posted_at: str) -> bool:
+        self._older = self._older + 1 if posted_at[:10] < self.choice.since else 0
+        return self.choice.by_date(posted_at)
+
+    def _worth_opening(self, raw: dict) -> bool:
+        """Whether a brief reel can be from the chosen dates. Opening it costs time."""
+        made = (utc(made_at(raw)) or "")[:10]
+        if self.choice.until and made > self.choice.until:
+            return False  # and it was published even later
+        if self._older >= 3 and made < self.choice.since:
+            self._older += 1  # among older posts, so it is one of them
+            return False
+        return True
 
     def _post(self, raw: dict, collection: dict, position: int) -> None:
         p, code = self.progress, raw.get("code")
         url = f"https://www.instagram.com/p/{code}/" if code else None
+        kept = code and self.archive.find(code, None if self.choice.only_new else collection["id"])
+        if kept:
+            if self._in_dates(kept["posted_at"]):
+                p.already += code not in self._saved
+            return
         try:
+            if self.choice.account and is_brief(raw):
+                if not self._worth_opening(raw):
+                    return
+                self._leave_gap(self.pace.between_posts)
+                try:
+                    raw = self.ig.details(code)
+                except NotFound as e:
+                    raise Gone(str(e)) from None
             try:
                 post = read_post(raw)
             except (TypeError, ValueError, KeyError, AttributeError) as e:
                 raise Unreadable(f"Instagram described this post in an unknown way ({e!r}).") from None
-            if not self.choice.by_date(post["posted_at"]):
-                return
-            if self.archive.has(collection["id"], post["shortcode"]):
-                p.already += 1
+            if not self._in_dates(post["posted_at"]):
                 return
             p.current = f"@{post['author']['username']}, {post['posted_at'][:10]}"
             self._report(p)

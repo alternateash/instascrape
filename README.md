@@ -1,6 +1,6 @@
 # InstaScrape
 
-Keep your own copy of the Instagram posts and reels you have saved. For journalists, archivists and documentary makers who use collections to gather material and cannot rely on it staying online.
+Keep your own copy of Instagram posts and reels: the ones you saved in collections, or those of an account you can see. For journalists, researchers, archivists and documentary makers who cannot rely on material staying online.
 
 <p>
   <img src="docs/choose.png" width="330" alt="The InstaScrape window: a list of collections with checkboxes, a folder to save to, and a Begin button">
@@ -8,10 +8,22 @@ Keep your own copy of the Instagram posts and reels you have saved. For journali
 </p>
 
 1. Log in on Instagram's own page.
-2. Tick the collections you want, or everything. You can limit them by date or by position.
+2. Tick the collections you want, or everything. Or choose **An account** and enter its name.
 3. Choose a folder, press **Begin**, and leave it running.
 
 Run it again later and it adds only what is new.
+
+### Collections
+
+Under **Only some of the posts** you can limit a run by date or by position. A post in several collections is kept in each of them, unless you tick **Only posts that are not in this archive yet**.
+
+### Accounts
+
+You can save the posts, the reels or both of a public account, or of a private one that accepted you as a follower. InstaScrape sees what your own login is shown, and nothing else.
+
+Before a run starts, you choose the range: by position, where 1 is the newest, or by the date posted. It is set to everything, from 1 to the last. Posts that are already anywhere in the archive are left out, so that there are no doubles. Untick that to make the account's folder complete by itself.
+
+Stories, highlights, comments and posts in which the account is only tagged are not saved.
 
 ## Install
 
@@ -34,7 +46,7 @@ python3 -m instascrape
 
 **Instagram's terms do not allow automated collection, and Instagram could restrict your account for it.** InstaScrape makes requests one at a time with pauses, takes regular breaks, and stops at the first warning instead of trying to get around it. It does not disguise itself: Instagram can tell that the browser is automated. None of this is a guarantee. If losing access to an account would harm your work, think about that first.
 
-Saving a post does not give you the right to publish it. Copyright, privacy and the safety of the people shown still apply.
+Saving a post does not give you the right to publish it. Copyright, privacy and the safety of the people shown still apply. That matters most for private accounts, whose posts were meant for approved followers only.
 
 ## What you get
 
@@ -54,7 +66,7 @@ InstaScrapedMedia/
 - Photos and videos are the largest versions Instagram offers for the post, stored exactly as received. For videos this can be smaller than the original upload.
 - The `.json` file holds the caption, author, date posted, location, tagged accounts, sound, like and comment counts at the time, and where each file came from.
 - All times are UTC. The date in a file name is the date the post was published.
-- A post in several collections is stored in each of those folders.
+- A post in several collections is stored in each of those folders, unless you chose to avoid doubles. An account has a folder too, such as `@harbour.desk`.
 - Comments and stories are not saved. Instagram does not say when you saved a post, so that is not recorded.
 
 The folder is a [BagIt](https://www.rfc-editor.org/rfc/rfc8493) package, the format libraries and archives use for handing over digital material, so their tools can check it.
@@ -77,7 +89,7 @@ This shows whether a file has changed since it was saved. It cannot prove what I
 - **Log out** works at any time, also during a run and without a connection. It ends the run and removes the login from this computer at once, and the rest of the profile when the window closes. It does not touch saved posts. Instagram may keep listing the device under its login activity until you remove it there.
 - An archive does not name the account that made it, or say what that account liked or follows.
 
-**Before you share an archive**, know that it contains your collections' names and Instagram's internal numbers for them, and that a post from a private account shows that its maker could see that account. The `private_account` column in `posts.csv` marks those.
+**Before you share an archive**, know that it contains the names of your collections and of the accounts you saved, with Instagram's internal numbers for them, and that a post from a private account shows that its maker could see that account. The `private_account` column in `posts.csv` marks those.
 
 The profile and the last folder you used are kept in `~/Library/Application Support/InstaScrape` (macOS), `%LOCALAPPDATA%\InstaScrape` (Windows) or `~/.local/share/instascrape` (Linux). Delete that folder to remove every trace except your archives.
 
@@ -99,6 +111,7 @@ python3 -m unittest
 |---|---|
 | `browser.py` | starts the installed browser and talks to it |
 | `instagram.py` | signing in, collections, and reasons to stop |
+| `account.py` | what Instagram's page of one account asks for, and is told |
 | `posts.py` | which facts about a post are kept |
 | `archive.py` | the archive folder |
 | `runner.py` | one unattended run, and its pace |

@@ -59,6 +59,18 @@
   fieldset { border: 0; margin: 14px 0 0; padding: 0; }
   legend { padding: 0; font-weight: 600; font-size: 13px; margin-bottom: 6px; }
   .pair { display: flex; align-items: center; gap: 10px; }
+  label.line { display: flex; align-items: baseline; gap: 10px; cursor: pointer; }
+  label.line input { margin: 0; flex: none; position: relative; top: 1px; }
+  .lines label.line { padding: 5px 0; }
+  .bar { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-top: 14px; }
+  .bar label { cursor: pointer; padding: 6px 0 8px; color: var(--soft); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .bar label:has(:checked) { color: var(--ink); font-weight: 600; border-color: var(--ink); }
+  .bar label:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .bar input { position: absolute; opacity: 0; pointer-events: none; }
+  #name { width: 100%; }
+  .way { border: 1px solid var(--line); border-radius: 7px; padding: 12px 14px; margin-top: 10px; }
+  .way .pair { margin: 8px 0 0 23px; }
+  .way:not(:has(:checked)) .pair { opacity: .45; }
   input[type=date], input[type=number], input[type=text] {
     border: 1px solid var(--line); background: var(--panel); border-radius: 7px; padding: 7px 10px; min-width: 0;
   }
@@ -83,12 +95,12 @@
 
 <header id="top" hidden><button data-do="log_out" title="Ends a run, and removes the login from this computer. Saved posts stay.">Log out</button></header>
 
-<section id="loading"><div class="middle"><p class="soft" role="status">Opening your saved posts…</p></div></section>
+<section id="loading"><div class="middle"><p class="soft" role="status" id="opening">Opening your saved posts…</p></div></section>
 
 <section id="welcome" hidden>
   <div class="middle">
-    <h1>Keep your own copy of what you saved on Instagram</h1>
-    <p>InstaScrape copies the posts and reels in your collections to a folder on this computer, with their captions, authors and dates.</p>
+    <h1>Keep your own copy of posts on Instagram</h1>
+    <p>InstaScrape copies posts and reels to a folder on this computer, with their captions, authors and dates. They can come from your collections, or from any account you can see.</p>
     <div class="actions"><button class="main" data-do="sign_in">Log in to Instagram</button></div>
     <p id="logged-out" role="status" hidden>You are logged out on this computer. The posts you saved are still in their folder.</p>
     <p class="soft">You log in on Instagram’s own page. InstaScrape never sees your password, and what you save stays on this computer.</p>
@@ -107,6 +119,23 @@
 <section id="choose" hidden>
   <div class="scroll">
     <h1>What do you want to save?</h1>
+    <div class="bar" role="radiogroup" aria-label="Save from">
+      <label><input type="radio" name="from" value="collections" checked>My collections</label>
+      <label><input type="radio" name="from" value="account">An account</label>
+    </div>
+    <div id="from-account" hidden>
+      <fieldset><legend><label for="name">Account name or link</label></legend>
+        <input type="text" id="name" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="@name">
+        <p class="bad soft" id="name-error" role="alert" style="margin:6px 0 0"></p>
+        <p class="soft" style="margin:6px 0 0">A public account, or a private one that accepted you as a follower.</p>
+      </fieldset>
+      <fieldset class="lines"><legend>Save:</legend>
+        <label class="line"><input type="radio" name="kind" value="both" checked>Posts and reels</label>
+        <label class="line"><input type="radio" name="kind" value="posts">Posts only</label>
+        <label class="line"><input type="radio" name="kind" value="reels">Reels only</label>
+      </fieldset>
+    </div>
+    <div id="from-collections">
     <ul class="rows all"><li><label><input type="checkbox" id="everything"><span>Everything<small>All collections, and posts that are not in one</small></span></label></li></ul>
     <ul class="rows" id="collections" aria-label="Collections"></ul>
     <div class="soft" id="unlisted" hidden>
@@ -122,14 +151,39 @@
         <div class="pair"><input type="number" id="first" min="1" placeholder="1" aria-label="From position"> to <input type="number" id="last" min="1" placeholder="last" aria-label="To position"></div>
         <p class="soft" style="margin-top:6px">1 is the post you saved most recently.</p>
       </fieldset>
+      <fieldset><legend>Doubles</legend>
+        <label class="line"><input type="checkbox" id="new-only"><span>Only posts that are not in this archive yet<br><span class="soft">Otherwise, a post in several collections is kept in each of them.</span></span></label>
+      </fieldset>
     </details>
+    </div>
   </div>
   <footer>
     <label for="folder">Save to</label>
     <div class="folder"><input type="text" id="folder" spellcheck="false" autocomplete="off"><button data-do="choose_folder">Choose…</button></div>
     <div class="soft" id="folder-note" role="status"></div>
-    <div class="begin"><p class="soft" id="estimate"></p><button class="main" id="begin">Begin</button></div>
+    <div class="begin"><p class="soft" id="estimate"></p><button class="main" id="begin">Begin</button><button class="main" id="next" hidden>Next</button></div>
   </footer>
+</section>
+
+<section id="range" hidden>
+  <div class="middle">
+    <h1 id="range-title"></h1>
+    <p class="soft" id="range-who" dir="auto"></p>
+    <div role="radiogroup" aria-label="Range">
+      <div class="way">
+        <label class="line"><input type="radio" name="way" value="position" checked>By position</label>
+        <div class="pair"><input type="number" id="a-first" min="1" value="1" aria-label="From position"> to <input type="number" id="a-last" min="1" placeholder="last" aria-label="To position"></div>
+        <p class="soft" style="margin:8px 0 0 23px">1 is the newest.</p>
+      </div>
+      <div class="way">
+        <label class="line"><input type="radio" name="way" value="date">By date posted</label>
+        <div class="pair"><input type="date" id="a-since" aria-label="From date"> to <input type="date" id="a-until" aria-label="To date"></div>
+      </div>
+    </div>
+    <div style="margin-top:18px"><label class="line"><input type="checkbox" id="a-new-only" checked><span>Only what is not in this archive yet<br><span class="soft">Avoids doubles, also of posts saved from a collection.</span></span></label></div>
+    <div class="actions"><button class="main" id="a-begin">Begin</button><button data-do="back">Back</button></div>
+    <p class="soft" id="range-note" role="status"></p>
+  </div>
 </section>
 
 <section id="running" hidden>
@@ -183,6 +237,8 @@ const WHY = {
   error: ['Something went wrong', ''],
 };
 
+const BACKWARDS = 'The first value of the range is after the second.';
+
 /* ---- choosing ---- */
 
 const ticked = new Set();  // kept while "Everything" is on, and between runs
@@ -205,23 +261,52 @@ function listCollections() {
 }
 
 function limits() {
-  const n = id => { const v = parseInt($(id).value, 10); return v > 0 ? v : null; };
-  return {since: $('since').value, until: $('until').value, first: n('first'), last: n('last')};
+  return {since: $('since').value, until: $('until').value, first: value('first'), last: value('last')};
 }
 
+const pickedOf = name => document.querySelector(`input[name="${name}"]:checked`).value;
+const value = id => { const v = parseInt($(id).value, 10); return v > 0 ? v : null; };
+
 function updateChoice() {
+  const account = pickedOf('from') === 'account';
+  $('from-account').hidden = !account; $('from-collections').hidden = account;
+  $('next').hidden = !account; $('begin').hidden = account;
+  $('name-error').textContent = state.account_error || '';
+  $('name-error').hidden = !state.account_error;
+  $('next').disabled = !$('name').value.trim() || !!state.folder?.error || !state.folder?.path;
   const all = $('everything').checked, chosen = picked(), l = limits();
   $('collections').classList.toggle('off', all);
   document.querySelectorAll('#collections input').forEach(b => { b.disabled = all; b.checked = all || ticked.has(b.dataset.id); });
   // Say what is limited even while the section is folded away.
   const range = (a, b, from) => a && b ? `${a} to ${b}` : a ? `from ${a}` : b ? `${from} ${b}` : '';
-  const active = [range(l.since, l.until, 'until'), range(l.first, l.last, 'up to').replace(/\d/, 'number $&')].filter(Boolean);
+  const active = [range(l.since, l.until, 'until'), range(l.first, l.last, 'up to').replace(/\d/, 'number $&'),
+    $('new-only').checked && 'no doubles'].filter(Boolean);
   $('limits').querySelector('summary').textContent = 'Only some of the posts' + (active.length ? ': ' + active.join(', ') : '');
   const backwards = l.since && l.until && l.since > l.until || l.first && l.last && l.first > l.last;
   const folder = state.folder || {};
   $('begin').disabled = backwards || !!folder.error || !folder.path || !(all || chosen.length);
-  $('estimate').textContent = backwards ? 'The first value of the range is after the second.'
+  $('estimate').textContent = account ? '' : backwards ? BACKWARDS
     : all || chosen.length ? 'About 600 posts an hour' : 'Choose at least one collection.';
+}
+
+/* An account always gets this step, so that nobody saves thousands of posts by accident. */
+function accountLimits() {
+  return pickedOf('way') === 'date' ? {since: $('a-since').value, until: $('a-until').value}
+    : {first: value('a-first'), last: value('a-last')};
+}
+
+function updateRange() {
+  const a = state.account, l = accountLimits(), kind = pickedOf('kind'), dates = pickedOf('way') === 'date';
+  $('range-title').textContent = `Which ${kind === 'reels' ? 'reels' : kind === 'posts' ? 'posts' : 'posts and reels'} of @${a.username}?`;
+  $('range-who').textContent = [a.name, a.posts != null && `${posts(a.posts)} in total`,
+    a.private && 'Private: shared only with approved followers'].filter(Boolean).join(' · ');
+  const backwards = l.since && l.until && l.since > l.until || l.first && l.last && l.first > l.last;
+  const empty = dates && !l.since && !l.until;
+  $('a-begin').disabled = backwards || empty;
+  const hours = n => { const h = Math.round(n / 600); return h < 1 ? 'under half an hour' : h === 1 ? 'about an hour' : `about ${number(h)} hours`; };
+  const most = Math.max(0, Math.min(l.last || Infinity, a.posts ?? Infinity) - (l.first || 1) + 1);
+  $('range-note').textContent = backwards ? BACKWARDS : empty ? 'Enter at least one date.'
+    : !dates && isFinite(most) ? `Up to ${posts(most)}: ${hours(most)}.` : 'About 600 posts an hour.';
 }
 
 function showFolder() {
@@ -249,7 +334,7 @@ function showFolder() {
 /* ---- running and done ---- */
 
 function showRun(p) {
-  $('run-title').textContent = p.saved ? `${posts(p.saved)} saved` : 'Looking through your posts';
+  $('run-title').textContent = p.saved ? `${posts(p.saved)} saved` : p.collection.startsWith('@') ? `Looking through ${p.collection}` : 'Looking through your posts';
   $('run-now').textContent = state.stopping ? 'Stopping after this post…'
     : p.waiting === 'connection' ? 'No connection. Trying again every half minute.'
     : p.waiting === 'rest' ? 'Taking a short break, to go easy on Instagram.'
@@ -264,7 +349,7 @@ function showDone(p) {
   let title, text = '';
   if (p.ended === 'finished') {
     title = p.saved ? `Saved ${posts(p.saved)}` : p.already ? 'Everything was already saved' : 'No posts matched';
-    text = p.saved || p.already ? before.trim() : 'Try a wider range, or another collection.';
+    text = p.saved || p.already ? before.trim() : 'Try a wider range, or another choice.';
   } else if (p.ended === 'stopped') {
     title = 'Stopped'; text = kept + before + ' Begin again to continue from here.';
   } else {
@@ -298,8 +383,10 @@ window.show = next => {
   const was = state.screen;
   state = next;
   for (const s of document.querySelectorAll('section')) s.hidden = s.id !== state.screen;
-  $('top').hidden = !['choose', 'running', 'done', 'problem'].includes(state.screen);
+  $('top').hidden = !['choose', 'range', 'running', 'done', 'problem'].includes(state.screen);
   $('logged-out').hidden = !state.logged_out;
+  $('opening').textContent = state.loading ? `Opening ${state.loading}…` : 'Opening your saved posts…';
+  if (state.screen === 'range') updateRange();
   if (state.screen === 'choose') {
     listCollections(); showFolder(); updateChoice();
     $('unlisted').hidden = !state.unlisted;
@@ -329,7 +416,14 @@ document.addEventListener('click', e => {
 $('choose').addEventListener('input', updateChoice);
 $('folder').addEventListener('change', e => send('folder', {path: e.target.value}));
 $('begin').addEventListener('click', () => send('begin', {
-  everything: $('everything').checked, ids: picked().map(c => c.id), ...limits()}));
+  everything: $('everything').checked, ids: picked().map(c => c.id), only_new: $('new-only').checked, ...limits()}));
+$('range').addEventListener('input', updateRange);
+for (const id of ['a-first', 'a-last', 'a-since', 'a-until'])  // typing in a range also chooses it
+  $(id).addEventListener('focus', e => { e.target.closest('.way').querySelector('[name=way]').checked = true; updateRange(); });
+$('next').addEventListener('click', () => send('look_up', {name: $('name').value}));
+$('name').addEventListener('keydown', e => { if (e.key === 'Enter' && !$('next').disabled) $('next').click(); });
+$('a-begin').addEventListener('click', () => send('begin', {
+  account: true, kind: pickedOf('kind'), only_new: $('a-new-only').checked, ...accountLimits()}));
 send('ready');
 </script>
 </html>
